@@ -35,7 +35,7 @@ module.exports = function migrate(fromVersion, _toVersion, oldSettings) {
             dash:   6.0,
             yeet:   10.0,
         },
-        // Packet ticks: 2 / 7 = rewrite, -1 = original client type.
+        // Packet ticks: 2 (ground) / 4 (flying) = rewrite, -1 = original client type.
         flyLocType: -1,
         groundLocType: 2,
     };

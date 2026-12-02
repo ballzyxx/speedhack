@@ -2,6 +2,11 @@
 
 > Renamed from Speedhack to Speedster on 2026-12-02. GitHub: ballzyxx/speedster. Chat command: `/8 spd` (alias `/8 speedster`).
 
+## 2.74 (2026-12-02)
+
+### Changed
+- With the `C_PLAYER_FLYING_LOCATION` tick on, every flying packet is sent as type 4 (boost) instead of type 7. The step cap is unchanged. A saved tick from 2.73 or earlier stays on.
+
 ## 2.73 (2026-12-02)
 
 ### Changed

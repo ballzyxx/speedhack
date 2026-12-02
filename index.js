@@ -238,12 +238,13 @@ module.exports = function Speedster(mod) {
     normalizeLoadedSettings();
     // Two ticks, each either "rewrite" or "original":
     //   cfg.groundLocType  2 = C_PLAYER_LOCATION run/walk/jump/blocked jump/swim/fall-after-jump → type 2 (fall), -1 = original
-    //   cfg.flyLocType     7 = C_PLAYER_FLYING_LOCATION every type → type 7 + step cap, -1 = original
+    //   cfg.flyLocType     4 = C_PLAYER_FLYING_LOCATION every type → type 4 + step cap, -1 = original (7 = old ticked value)
     function currentGroundLocType() {
         return Number(cfg.groundLocType) === -1 ? -1 : 2;
     }
     function flyLocTicked() {
-        return Number(cfg.flyLocType) === 7;
+        const n = Number(cfg.flyLocType);
+        return n === 4 || n === 7;   // 7 = ticked in 2.73 and earlier
     }
     function setGroundLocType(type) {
         const n = Number(type);
@@ -252,14 +253,14 @@ module.exports = function Speedster(mod) {
     }
     function lockPacketTypes() {
         cfg.groundLocType = currentGroundLocType();
-        cfg.flyLocType = flyLocTicked() ? 7 : -1;
+        cfg.flyLocType = flyLocTicked() ? 4 : -1;
     }
     function packetTypeStatus() {
         const ground = currentGroundLocType() < 0
             ? 'C_PLAYER_LOCATION original'
             : 'C_PLAYER_LOCATION run, walk, jump, blocked jump, swim, fall-after-jump → type 2 (fall)';
         const fly = flyLocTicked()
-            ? 'C_PLAYER_FLYING_LOCATION every type → type 7 (descend), step cap on'
+            ? 'C_PLAYER_FLYING_LOCATION every type → type 4 (boost), step cap on'
             : 'C_PLAYER_FLYING_LOCATION original';
         return `${ground} (only while speedster is on). ${fly}.`;
     }
@@ -683,15 +684,15 @@ module.exports = function Speedster(mod) {
         };
     });
     // Real fly: keep C_PLAYER_LOCATION type 2 on the ground. While the fly
-    // tick is on, every C_PLAYER_FLYING_LOCATION goes out as type 7 (descend),
+    // tick is on, every C_PLAYER_FLYING_LOCATION goes out as type 4 (boost),
     // whatever the client sent. Cap boost; cap harder on a flying mount.
     function rewriteRealFlyingPacket(event) {
         flying = true;
         lastClientFlyType = event.type;
-        if (Number(cfg.flyLocType) === -1) return;
+        if (!flyLocTicked()) return;
 
         const incoming = Number(event.type);
-        const want = 7;
+        const want = 4;
         let changed = incoming !== want;
         event.type = want;
         lastRewrittenFlyType = want;
@@ -1911,7 +1912,7 @@ module.exports = function Speedster(mod) {
                 enabled: cfg.enabled,
                 multiplier: cfg.multiplier,
                 groundLocType: currentGroundLocType(),
-                flyLocType: Number(cfg.flyLocType) === -1 ? -1 : 7,
+                flyLocType: flyLocTicked() ? 4 : -1,
                 server: guiServerInfo(),
             });
         } catch (_) {}

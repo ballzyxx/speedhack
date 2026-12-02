@@ -331,7 +331,7 @@
         <div id="t_groundLocType" class="toggle on"></div>
     </div>
     <div class="row">
-        <div class="label">C_PLAYER_FLYING_LOCATION<small>Type 7 — descend. Ticked sends every flying packet as type 7. Unticked sends the original type.</small></div>
+        <div class="label">C_PLAYER_FLYING_LOCATION<small>Type 4 — boost. Ticked sends every flying packet as type 4. Unticked sends the original type.</small></div>
         <div id="t_flyLocType" class="toggle"></div>
     </div>
 </div>
@@ -511,7 +511,7 @@
         // Preset dropdown
         $('s_preset').value = detectActivePreset();
         setToggle($('t_groundLocType'), Number(cfg.groundLocType) !== -1);
-        setToggle($('t_flyLocType'), Number(cfg.flyLocType) === 7);
+        setToggle($('t_flyLocType'), Number(cfg.flyLocType) !== -1);
 
         // Per-type overrides
         document.querySelectorAll('input[data-fmkey]').forEach(el => {
@@ -648,7 +648,7 @@
         refreshUi();
     });
     $('t_flyLocType').addEventListener('click', () => {
-        cfg.flyLocType = Number(cfg.flyLocType) === -1 ? 7 : -1;
+        cfg.flyLocType = Number(cfg.flyLocType) === -1 ? 4 : -1;
         queueSave('flyLocType', cfg.flyLocType);
         refreshUi();
     });
