@@ -237,7 +237,7 @@ module.exports = function Speedster(mod) {
     }
     normalizeLoadedSettings();
     // Two ticks, each either "rewrite" or "original":
-    //   cfg.groundLocType  2 = C_PLAYER_LOCATION run/walk/jump → type 2 (fall), -1 = original
+    //   cfg.groundLocType  2 = C_PLAYER_LOCATION run/walk/jump/blocked jump/swim/fall-after-jump → type 2 (fall), -1 = original
     //   cfg.flyLocType     7 = C_PLAYER_FLYING_LOCATION every type → type 7 + step cap, -1 = original
     function currentGroundLocType() {
         return Number(cfg.groundLocType) === -1 ? -1 : 2;
@@ -257,7 +257,7 @@ module.exports = function Speedster(mod) {
     function packetTypeStatus() {
         const ground = currentGroundLocType() < 0
             ? 'C_PLAYER_LOCATION original'
-            : 'C_PLAYER_LOCATION run/walk/jump → type 2 (fall)';
+            : 'C_PLAYER_LOCATION run, walk, jump, blocked jump, swim, fall-after-jump → type 2 (fall)';
         const fly = flyLocTicked()
             ? 'C_PLAYER_FLYING_LOCATION every type → type 7 (descend), step cap on'
             : 'C_PLAYER_FLYING_LOCATION original';
@@ -649,11 +649,13 @@ module.exports = function Speedster(mod) {
         return true;
     }
 
+    // C_PLAYER_LOCATION types sent as type 2 (fall) while the location tick is on:
+    // 0 run, 1 walk, 5 jump, 6 blocked jump, 8 swim, 10 fall after jump.
+    const GROUND_REWRITE_TYPES = new Set([0, 1, 5, 6, 8, 10]);
     function isRewritableGroundLocType(t) {
-        return t === 0 || t === 1;   // run, walk (swimming keeps its real type)
+        return GROUND_REWRITE_TYPES.has(t);
     }
 
-    // Run/walk → type 2 while the location tick is on. Jump follows that tick.
     // Only while speedster is actually boosting walk or run speed.
     function groundBoostActive() {
         return multiplierForField('runSpeed') > 1 || multiplierForField('walkSpeed') > 1;
@@ -662,7 +664,7 @@ module.exports = function Speedster(mod) {
         const want = currentGroundLocType();
         if (want < 0 || !groundBoostActive()) return;
         const incoming = Number(event.type);
-        if (incoming !== 5 && !isRewritableGroundLocType(incoming)) return;
+        if (!isRewritableGroundLocType(incoming)) return;
         lastClientLocType = incoming;
         lastLocMounted = isMountedNow();
         lastRewrittenLocType = want;

@@ -1,10 +1,10 @@
 {
     "files": {
-        "CHANGELOG.md": "22b61e103139016d1a0312fc90b9abb6f19673ba2b8707ee88adaf2fa88e5a12",
+        "CHANGELOG.md": "1dea4288287fe1a43fa32650eb1295ff4a0bd8a067e7ccf27860b32675b95dfa",
         "ahk/hotkey.template.ahk": "d56b2c491b3725f8cf16333f9aa14be8a1b79b8d3b59f59f76b7234dff4b47e9",
-        "index.js": "14d3d2a29e9f680e915b5d680c1b6e43821d6219e03fe669f101e2fb2be83900",
-        "module.json": "6ef4c288c2d9b9037e2a73dfdd748ac512ed16abbe295a8b1bbf94ee021cf129",
+        "index.js": "c51d908e6629c1de0bab817e6bbc8dfbf897db4bf532a21b7d3d89614908d571",
+        "module.json": "d582662c648c385c6d12349b801ecdfe31c082bb3e72ee923955ccccda40a918",
         "settings_migrator.js": "e0e6eb8e2847519a8c07b39ca548b8dd2c57c6e784ce95535429dfa25bc0c131",
-        "ui/index.html": "0aab28eb416c1067416c0ea1ff7270bbb12d7ccb719cbdd9f22a2b6bf7eb658c"
+        "ui/index.html": "4a021951e145c65d46aa3ac2805a41c7a263e2dce4348522fd9797926df375e5"
     }
 }

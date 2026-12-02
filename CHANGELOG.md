@@ -2,6 +2,11 @@
 
 > Renamed from Speedhack to Speedster on 2026-12-02. GitHub: ballzyxx/speedster. Chat command: `/8 spd` (alias `/8 speedster`).
 
+## 2.73 (2026-12-02)
+
+### Changed
+- With the `C_PLAYER_LOCATION` tick on, blocked jump (6), swim (8), and fall-after-jump (10) are also sent as type 2, along with run, walk, and jump. Still only while walk or run is boosted.
+
 ## 2.72 (2026-12-02)
 
 ### Fixed
