@@ -1,5 +1,13 @@
 # Speedhack — Changelog
 
+## 2.71 (2026-12-02)
+
+### Changed
+- With the `C_PLAYER_FLYING_LOCATION` tick on, every flying type is sent as type 7 again, as in 2.69 and earlier. The step cap is unchanged.
+
+### Fixed
+- The GUI and `/8 spd s` say every flying type becomes type 7.
+
 ## 2.70 (2026-12-02)
 
 ### Changed
