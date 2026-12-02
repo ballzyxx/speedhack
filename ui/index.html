@@ -285,14 +285,9 @@
         </div>
     </div>
     <div class="row">
-        <div class="label">Preset<small>Quick speed levels. Picks one and updates the slider.</small></div>
+        <div class="label">Preset<small>Quick speed levels from config.json. Picks one and updates the slider.</small></div>
         <select id="s_preset">
             <option value="">(custom)</option>
-            <option value="walk">Walk — 1.5x</option>
-            <option value="jog">Jog — 2.5x</option>
-            <option value="sprint">Sprint — 4x</option>
-            <option value="dash">Dash — 6x</option>
-            <option value="yeet">Yeet — 10x (max)</option>
         </select>
     </div>
 </div>
@@ -367,13 +362,17 @@
         </select>
     </div>
     <div class="row">
+        <div class="label">Window hotkey<small>Opens/closes this window. It is system-wide, so other apps lose this key while Toolbox runs. Blank = off (use <code>/8 spd ui</code>).</small></div>
+        <input id="s_uiHotkey" type="text" data-key="uiHotkey" placeholder="(off)">
+    </div>
+    <div class="row">
         <div class="label">Trigger item ID<small>Item that toggles when used. 0 = disabled.</small></div>
         <input id="n_triggerItemId" type="number" min="0" max="999999" data-key="triggerItemId">
     </div>
 </div>
 
 <div class="footer">
-    <span class="hint">Changes save automatically. Ctrl+Shift+S to toggle window.</span>
+    <span id="hint" class="hint">Changes save automatically.</span>
     <div>
         <button id="btn_reloadhk">Reload hotkey</button>
         <button id="btn_close" class="primary">Close</button>
@@ -387,11 +386,72 @@
 
     let cfg = {};
     let serverInfo = { name: 'Not logged in', kind: 'unknown' };
-    let saveTimer = null;
 
-    const PRESETS = { walk: 1.5, jog: 2.5, sprint: 4.0, dash: 6.0, yeet: 10.0 };
+    const $ = (id) => document.getElementById(id);
+    const rMult = $('r_mult');
+    const nMult = $('n_mult');
+
+    const clampMult = (v) => Math.round(Math.max(1, Math.min(10, Number(v) || 1)) * 10) / 10;
 
     function setToggle(el, on) { el.classList.toggle('on', !!on); }
+
+    // Never overwrite a field while the user is typing in it or dragging it.
+    let draggingMult = false;
+    function busy(el) {
+        if (el === rMult) return draggingMult;
+        return el === document.activeElement && el.tagName === 'INPUT';
+    }
+    function setField(el, v) { if (!busy(el)) el.value = v; }
+
+    // ---- saving: only the keys the user changed, debounced ----
+    // Sending the whole config wrote stale values back over changes made by
+    // chat commands, and re-armed the AHK hotkey on every click.
+    let pending = {};
+    let saveTimer = null;
+    function flushSave() {
+        clearTimeout(saveTimer);
+        saveTimer = null;
+        if (!Object.keys(pending).length) return;
+        const patch = pending;
+        pending = {};
+        ipcRenderer.send('spd-save', patch);
+    }
+    function queueSave(key, value) {
+        pending[key] = value;
+        clearTimeout(saveTimer);
+        saveTimer = setTimeout(flushSave, 150);
+    }
+    function queueFieldMultiplier(k, v) {
+        queueSave('fieldMultipliers', Object.assign({}, pending.fieldMultipliers, { [k]: v }));
+    }
+    // Unsent edits stay on top of whatever the mod sends back.
+    function applyPending() {
+        for (const [k, v] of Object.entries(pending)) {
+            if (k === 'fieldMultipliers') cfg.fieldMultipliers = Object.assign({}, cfg.fieldMultipliers, v);
+            else cfg[k] = v;
+        }
+    }
+    window.addEventListener('beforeunload', flushSave);
+
+    // ---- multiplier: live, but at most ~10 updates a second ----
+    let multQueued = null;
+    let multTimer = null;
+    let multSentAt = 0;
+    function flushMult() {
+        clearTimeout(multTimer);
+        multTimer = null;
+        if (multQueued === null) return;
+        multSentAt = Date.now();
+        ipcRenderer.send('spd-mult', multQueued);
+        multQueued = null;
+    }
+    function sendMult(v) {
+        multQueued = v;
+        const wait = 100 - (Date.now() - multSentAt);
+        if (wait <= 0) flushMult();
+        else if (!multTimer) multTimer = setTimeout(flushMult, wait);
+    }
+    function multBusy() { return draggingMult || multQueued !== null; }
 
     // ---- field-multiplier (per-type) helpers ----
     function fmGet(k) {
@@ -404,43 +464,59 @@
         cfg.fieldMultipliers[k] = v;
     }
 
+    // ---- presets come from config.json, not a copy in this page ----
+    function presetEntries() {
+        const p = (cfg.presets && typeof cfg.presets === 'object') ? cfg.presets : {};
+        return Object.entries(p).filter(([, v]) => Number.isFinite(Number(v)));
+    }
+    function renderPresetOptions() {
+        const sel = $('s_preset');
+        const entries = presetEntries();
+        const sig = JSON.stringify(entries);
+        if (sel.dataset.sig === sig) return;
+        sel.dataset.sig = sig;
+        sel.textContent = '';
+        sel.append(new Option('(custom)', ''));
+        for (const [name, v] of entries) {
+            const n = clampMult(v);
+            const label = name.charAt(0).toUpperCase() + name.slice(1) + ' — ' + n + 'x' + (n >= 10 ? ' (max)' : '');
+            sel.append(new Option(label, name));
+        }
+    }
     function detectActivePreset() {
         const m = Number(cfg.multiplier);
-        for (const [name, v] of Object.entries(PRESETS)) {
-            if (Math.abs(m - v) < 0.0001) return name;
+        for (const [name, v] of presetEntries()) {
+            if (Math.abs(m - clampMult(v)) < 0.0001) return name;
         }
         return '';
     }
 
     function refreshUi() {
+        renderPresetOptions();
         document.querySelectorAll('.toggle[data-key]').forEach(el => {
             setToggle(el, !!cfg[el.dataset.key]);
         });
         // Top-level inputs
         document.querySelectorAll('input[data-key], select[data-key]').forEach(el => {
-            const k = el.dataset.key;
-            if (cfg[k] === undefined) return;
-            el.value = cfg[k];
+            const v = cfg[el.dataset.key];
+            if (v === undefined || v === null) return;
+            setField(el, v);
         });
         // Multiplier slider mirror
-        const r = document.getElementById('r_mult');
-        const n = document.getElementById('n_mult');
-        if (r && cfg.multiplier != null) r.value = Math.max(1, Math.min(10, cfg.multiplier));
-        if (n && cfg.multiplier != null) n.value = cfg.multiplier;
+        if (cfg.multiplier != null) {
+            setField(rMult, clampMult(cfg.multiplier));
+            setField(nMult, cfg.multiplier);
+        }
 
         // Preset dropdown
-        const presetEl = document.getElementById('s_preset');
-        if (presetEl) presetEl.value = detectActivePreset();
-        const locTypeEl = document.getElementById('t_groundLocType');
-        if (locTypeEl) setToggle(locTypeEl, Number(cfg.groundLocType) !== -1);
-        const flyTypeEl = document.getElementById('t_flyLocType');
-        if (flyTypeEl) setToggle(flyTypeEl, Number(cfg.flyLocType) === 7);
+        $('s_preset').value = detectActivePreset();
+        setToggle($('t_groundLocType'), Number(cfg.groundLocType) !== -1);
+        setToggle($('t_flyLocType'), Number(cfg.flyLocType) === 7);
 
         // Per-type overrides
         document.querySelectorAll('input[data-fmkey]').forEach(el => {
-            const k = el.dataset.fmkey;
-            const v = fmGet(k);
-            el.value = (v === null || v === undefined) ? '' : v;
+            const v = fmGet(el.dataset.fmkey);
+            setField(el, (v === null || v === undefined) ? '' : v);
         });
         document.querySelectorAll('.toggle[data-fmtoggle]').forEach(el => {
             const k = el.dataset.fmtoggle;
@@ -450,6 +526,12 @@
             const input = document.querySelector(`input[data-fmkey="${k}"]`);
             if (input) input.disabled = !on;
         });
+
+        const hint = $('hint');
+        if (hint) {
+            hint.textContent = 'Changes save automatically. '
+                + (cfg.uiHotkey ? cfg.uiHotkey + ' toggles this window.' : '/8 spd ui opens this window.');
+        }
 
         // Status pills
         const pill = document.getElementById('statusPill');
@@ -483,75 +565,105 @@
         }
     }
 
-    function scheduleSave() {
-        clearTimeout(saveTimer);
-        saveTimer = setTimeout(() => ipcRenderer.send('spd-save', cfg), 150);
-    }
+    const blurOnEnter = (el) => el.addEventListener('keydown', (e) => { if (e.key === 'Enter') el.blur(); });
 
     // ---- toggles ----
-    document.querySelectorAll('.toggle').forEach(el => {
-        if (el.dataset.fmtoggle || el.id === 't_groundLocType' || el.id === 't_flyLocType') return;
+    document.querySelectorAll('.toggle[data-key]').forEach(el => {
         el.addEventListener('click', () => {
             const k = el.dataset.key;
             cfg[k] = !cfg[k];
             setToggle(el, cfg[k]);
-            scheduleSave();
-            if (k === 'enabled') {
-                ipcRenderer.send('spd-toggle', cfg.enabled);
-                refreshUi();
-            }
+            if (k === 'enabled') ipcRenderer.send('spd-toggle', cfg.enabled);
+            else queueSave(k, cfg[k]);
+            refreshUi();
         });
     });
 
-    // ---- inputs ----
-    document.querySelectorAll('input[type="number"], input[type="text"]').forEach(el => {
-        if (el.id === 'n_mult' || el.id === 'r_mult') return; // multiplier — handled below
-        if (el.dataset.fmkey) return; // per-type override — handled below
-        el.addEventListener('input', () => {
+    // ---- inputs: committed on Enter / leaving the field, so half-typed
+    // values (an abnormality id, a hotkey name) are never applied ----
+    document.querySelectorAll('input[data-key]').forEach(el => {
+        el.addEventListener('change', () => {
             const k = el.dataset.key;
-            const v = el.type === 'number' ? Number(el.value) : el.value;
-            cfg[k] = v;
-            scheduleSave();
+            if (el.type === 'number') {
+                const v = Number(el.value);
+                const min = el.min === '' ? -Infinity : Number(el.min);
+                const max = el.max === '' ? Infinity : Number(el.max);
+                if (el.value === '' || !Number.isInteger(v) || v < min || v > max) {
+                    el.value = (cfg[k] != null) ? cfg[k] : '';   // rejected: show the saved value
+                    return;
+                }
+                cfg[k] = v;
+                queueSave(k, v);
+            } else {
+                cfg[k] = el.value.trim();
+                queueSave(k, cfg[k]);
+            }
+            refreshUi();
         });
+        blurOnEnter(el);
     });
     document.querySelectorAll('select[data-key]').forEach(el => {
         el.addEventListener('change', () => {
             cfg[el.dataset.key] = el.value;
-            scheduleSave();
+            queueSave(el.dataset.key, el.value);
         });
     });
 
-    // ---- multiplier (live update via dedicated IPC, no save throttle) ----
-    function pushMultiplier(v) {
-        const clamped = Math.max(1, Math.min(10, Number(v) || 1));
-        cfg.multiplier = Math.round(clamped * 10) / 10;
-        document.getElementById('multPill').textContent = cfg.multiplier.toFixed(1) + 'x';
-        ipcRenderer.send('spd-mult', cfg.multiplier);
-        // Mirror the two inputs without re-firing events.
-        document.getElementById('r_mult').value = cfg.multiplier;
-        document.getElementById('n_mult').value = cfg.multiplier;
-        // Dropdown reflects custom vs preset
-        document.getElementById('s_preset').value = detectActivePreset();
+    // ---- multiplier ----
+    function setMultiplier(v, from) {
+        cfg.multiplier = clampMult(v);
+        $('multPill').textContent = cfg.multiplier.toFixed(1) + 'x';
+        if (from !== rMult) rMult.value = cfg.multiplier;
+        if (from !== nMult) nMult.value = cfg.multiplier;
+        $('s_preset').value = detectActivePreset();
+        sendMult(cfg.multiplier);
     }
-    document.getElementById('r_mult').addEventListener('input', (e) => pushMultiplier(e.target.value));
-    document.getElementById('n_mult').addEventListener('input', (e) => pushMultiplier(e.target.value));
+    function endMultDrag() {
+        if (!draggingMult) return;
+        draggingMult = false;
+        flushMult();
+    }
+    rMult.addEventListener('pointerdown', () => { draggingMult = true; });
+    window.addEventListener('pointerup', endMultDrag);
+    rMult.addEventListener('change', endMultDrag);
+    rMult.addEventListener('input', () => setMultiplier(rMult.value, rMult));
+    // Typing: act only on a complete, in-range number. A half-typed "3." reads
+    // as empty in a number box, and acting on that used to reset to 1.0x.
+    nMult.addEventListener('input', () => {
+        if (nMult.value === '') return;
+        const v = Number(nMult.value);
+        if (!Number.isFinite(v) || v < 1 || v > 10) return;
+        setMultiplier(v, nMult);
+    });
+    nMult.addEventListener('change', () => {
+        const v = Number(nMult.value);
+        if (nMult.value !== '' && Number.isFinite(v)) setMultiplier(v, nMult);
+        nMult.value = cfg.multiplier;
+    });
+    blurOnEnter(nMult);
 
-    document.getElementById('t_groundLocType').addEventListener('click', () => {
+    $('t_groundLocType').addEventListener('click', () => {
         cfg.groundLocType = Number(cfg.groundLocType) === -1 ? 2 : -1;
+        queueSave('groundLocType', cfg.groundLocType);
         refreshUi();
-        scheduleSave();
     });
-    document.getElementById('t_flyLocType').addEventListener('click', () => {
+    $('t_flyLocType').addEventListener('click', () => {
         cfg.flyLocType = Number(cfg.flyLocType) === -1 ? 7 : -1;
+        queueSave('flyLocType', cfg.flyLocType);
         refreshUi();
-        scheduleSave();
     });
 
-    document.getElementById('s_preset').addEventListener('change', (e) => {
+    $('s_preset').addEventListener('change', (e) => {
         const name = e.target.value;
         if (!name) return;
+        const entry = presetEntries().find(([n]) => n === name);
+        if (!entry) return;
+        // Drop a throttled slider value so it cannot land after the preset.
+        clearTimeout(multTimer);
+        multTimer = null;
+        multQueued = null;
         ipcRenderer.send('spd-preset', name);
-        cfg.multiplier = PRESETS[name];
+        cfg.multiplier = clampMult(entry[1]);
         refreshUi();
     });
 
@@ -559,53 +671,60 @@
     document.querySelectorAll('.toggle[data-fmtoggle]').forEach(el => {
         el.addEventListener('click', () => {
             const k = el.dataset.fmtoggle;
-            const wasOn = el.classList.contains('on');
-            if (wasOn) {
-                fmSet(k, null);
-            } else {
+            let v = null;
+            if (!el.classList.contains('on')) {
                 // Restore: prefer the value already typed in, fall back to master multiplier.
                 const input = document.querySelector(`input[data-fmkey="${k}"]`);
-                let v = input ? Number(input.value) : NaN;
-                if (!Number.isFinite(v) || v < 1 || v > 10) v = Number(cfg.multiplier) || 2;
-                fmSet(k, v);
+                v = (input && input.value !== '') ? Number(input.value) : NaN;
+                if (!Number.isFinite(v) || v < 1 || v > 10) v = clampMult(Number(cfg.multiplier) || 2);
             }
+            fmSet(k, v);
+            queueFieldMultiplier(k, v);
             refreshUi();
-            scheduleSave();
         });
     });
 
     // ---- per-type override numeric inputs ----
     document.querySelectorAll('input[data-fmkey]').forEach(el => {
+        const k = el.dataset.fmkey;
         el.addEventListener('input', () => {
-            const k = el.dataset.fmkey;
-            const raw = el.value;
-            const v = raw === '' ? null : Number(raw);
-            fmSet(k, (v !== null && Number.isFinite(v)) ? Math.max(1, Math.min(10, v)) : null);
-            // Sync the matching toggle
-            const tog = document.querySelector(`.toggle[data-fmtoggle="${k}"]`);
-            if (tog) {
-                const on = (cfg.fieldMultipliers && cfg.fieldMultipliers[k] !== null && cfg.fieldMultipliers[k] !== undefined);
-                setToggle(tog, on);
-            }
-            scheduleSave();
+            if (el.value === '') return;   // empty or half-typed: wait
+            const v = Number(el.value);
+            if (!Number.isFinite(v) || v < 1 || v > 10) return;
+            fmSet(k, v);
+            queueFieldMultiplier(k, v);
         });
+        el.addEventListener('change', () => {
+            const v = Number(el.value);
+            const next = el.value === '' ? null
+                : Number.isFinite(v) ? Math.max(1, Math.min(10, v))
+                : fmGet(k);
+            fmSet(k, next);
+            queueFieldMultiplier(k, next);
+            el.value = next == null ? '' : next;
+            refreshUi();
+        });
+        blurOnEnter(el);
     });
 
     // ---- buttons ----
-    document.getElementById('btn_reloadhk').addEventListener('click', () => ipcRenderer.send('spd-reloadhk'));
-    document.getElementById('btn_close').addEventListener('click', () => window.close());
+    $('btn_reloadhk').addEventListener('click', () => ipcRenderer.send('spd-reloadhk'));
+    $('btn_close').addEventListener('click', () => window.close());
 
     // ---- ipc ----
     ipcRenderer.on('spd-config', (_evt, data) => {
-        cfg = data || {};
+        const localMult = cfg.multiplier;
+        cfg = Object.assign({}, data || {});
+        if (multBusy() && localMult != null) cfg.multiplier = localMult;
+        applyPending();
         refreshUi();
     });
     ipcRenderer.on('spd-state', (_evt, state) => {
         if (state) {
-            if (state.enabled !== undefined)    cfg.enabled = state.enabled;
-            if (state.multiplier !== undefined) cfg.multiplier = state.multiplier;
-            if (state.groundLocType !== undefined) cfg.groundLocType = state.groundLocType;
-            if (state.flyLocType !== undefined) cfg.flyLocType = state.flyLocType;
+            if (state.enabled !== undefined) cfg.enabled = state.enabled;
+            if (state.multiplier !== undefined && !multBusy()) cfg.multiplier = state.multiplier;
+            if (state.groundLocType !== undefined && pending.groundLocType === undefined) cfg.groundLocType = state.groundLocType;
+            if (state.flyLocType !== undefined && pending.flyLocType === undefined) cfg.flyLocType = state.flyLocType;
             if (state.server) serverInfo = state.server;
         }
         refreshUi();

@@ -5,11 +5,11 @@
  * --------------------------------------------------------------------------
  * Server-believed move-speed multiplier for private-server testing.
  *
- * Hooks the server-broadcast packets that carry move speed (S_USER_MOVETYPE
- * and S_PLAYER_STAT_UPDATE), multiplies the speed fields by cfg.multiplier,
- * and forwards them. The client believes the new speed AND the server agreed
- * to it (because we modified what the server told us), so movement is fully
- * authoritative — no rubber-banding. Positions are sent as-is.
+ * Hooks S_PLAYER_STAT_UPDATE (the packet that carries walk/run speed),
+ * multiplies the speed fields by cfg.multiplier, and forwards it. On toggle
+ * the cached STAT is replayed and an S_USER_MOVETYPE flip (gameId, w, type;
+ * it carries no speed) makes the client rebuild locomotion from the new
+ * numbers. Positions are sent as-is.
  *
  * Features:
  *   - Single global multiplier (1.0 .. 10.0)
@@ -18,7 +18,7 @@
  *   - Item-use trigger
  *   - Auto-disable in combat (opt-in)
  *   - Self-only buff icon indicator
- *   - GUI window (Ctrl+Shift+S)
+ *   - GUI window (cfg.uiHotkey, default Ctrl+Shift+S)
  *   - Presets: walk / jog / sprint / dash / yeet
  *   - Auto-detects the live server (name / id / IP from the Toolbox connection)
  *
@@ -35,7 +35,8 @@
  *   spd hotkey <key>          → set AHK hotkey ("" disables)
  *   spd hotkeymode toggle|hold
  *   spd reloadhk              → restart AHK watcher
- *   spd ui                    → open the GUI (also Ctrl+Shift+S)
+ *   spd ui                    → open the GUI (also the window hotkey)
+ *   spd uihotkey [accel|off]  → show / set the window hotkey (Electron accelerator)
  *   spd rl | reload           → reload this module (picks up index.js / GUI edits)
  *   spd reloadcfg             → re-read config.json only (does not load new code)
  */
@@ -56,21 +57,24 @@ module.exports = function Speedhack(mod) {
 
     // ----- runtime state -----
     let myGameId = 0n;
-    let indicatorActive = false;
+    let indicatorShownId = 0;    // abnormality id currently shown on the client (0 = none)
     let inCombat = false;
     let ahkProc = null;
     let hotkeyHeldOn = false;
     let lastHotkeyAt = 0;
     let uiWindow = null;
-    let uiHotkeyRegistered = false;
-    let uiSaveTimer = null;
-    let uiGeometryReady = false;
+    let uiHotkeyRegistered = null;   // accelerator we registered, or null
+    let persistTimer = null;
     // Cache of the last server-broadcast move-type values, so on disable we
     // can replay them at 1.0x and the server believes our base speed again.
     let lastMoveType = null;
     let lastStatUpdate = null;   // last real S_PLAYER_STAT_UPDATE (full block)
     let liveHp = null;           // latest real current HP (tracked separately)
     let liveMaxHp = null;        // latest real max HP
+    // Other STAT fields that change through their own packets between STAT
+    // updates (mp, stamina, drain, flightEnergy, status, alive). Cleared when
+    // a real STAT arrives, since that is newer.
+    let liveStat = {};
     // Disk cache is only for toolbox reload mid-session. Never inject those
     // packets until the server has sent a live stat/move packet on THIS
     // connection — a stale S_PLAYER_STAT_UPDATE (null fields, old HP, etc.)
@@ -80,7 +84,6 @@ module.exports = function Speedhack(mod) {
     let mounted = false;
     let lastMountPacket = null;
     let flying = false;
-    let injectingFlyLoc = false;
     let lastGroundZ = null;
     let lastClientFlyType = null;
     let lastRewrittenFlyType = null;
@@ -90,7 +93,6 @@ module.exports = function Speedhack(mod) {
     let lastSentFlyLoc = null;
     let lastSentFlyTime = null;
     let cruiseFlySpeed = 0;
-    let plantingGround = false;
     let landSpeedRestoreTimer = null;
     let applyingStatReplay = false;
     let replayRetryTimer = null;
@@ -178,19 +180,18 @@ module.exports = function Speedhack(mod) {
         }
     }
 
+    // Deletes the on-disk caches only. The in-memory STAT/move packets are
+    // live data from this connection; dropping them mid-session would stop
+    // on/off from working until the server sends the next STAT.
     function wipeLocalCaches() {
         for (const name of LOCAL_CACHE_FILES) {
             try { fs.unlinkSync(path.join(__dirname, name)); } catch (_) {}
         }
-        lastMoveType = null;
-        lastStatUpdate = null;
-        liveHp = null;
-        liveMaxHp = null;
     }
 
     function applyFactorySettings() {
         const migrate = require('./settings_migrator');
-        const fresh = migrate(0, {});
+        const fresh = migrate(null, null, {});
         for (const k of Object.keys(cfg)) delete cfg[k];
         Object.assign(cfg, fresh);
         wipeLocalCaches();
@@ -221,9 +222,14 @@ module.exports = function Speedhack(mod) {
             try { fs.unlinkSync(FACTORY_RESET_FLAG); } catch (_) {}
         }
     } catch (_) {}
-    stripRemovedSettings();
-    if (cfg.hotkey == null) cfg.hotkey = '-';
-    else cfg.hotkey = String(cfg.hotkey);
+    // Same clean-up at boot, after reloadcfg and after reset.
+    function normalizeLoadedSettings() {
+        stripRemovedSettings();
+        if (cfg.hotkey == null) cfg.hotkey = '-';
+        else cfg.hotkey = String(cfg.hotkey);
+        if (cfg.hotkeyMode !== 'hold' && cfg.hotkeyMode !== 'toggle') cfg.hotkeyMode = 'toggle';
+    }
+    normalizeLoadedSettings();
     function currentFlyMode() {
         const m = Number(cfg.flyLocMode);
         if (m === 1 || m === 2 || m === 3 || m === 4) return m;
@@ -519,6 +525,8 @@ module.exports = function Speedhack(mod) {
         cruiseFlySpeed = 0;
         liveHp = null;
         liveMaxHp = null;
+        liveStat = {};
+        indicatorShownId = 0;    // a fresh login has no fake abnormalities
         statsFromThisConnection = false;
         // Keep the saved GUI. Entering a character does not reset the multiplier,
         // the packet ticks, or the master switch.
@@ -544,17 +552,18 @@ module.exports = function Speedhack(mod) {
         // boolean too in case the field is named differently.
         const wasCombat = inCombat;
         inCombat = (event.status === 1) || (event.inCombat === true);
+        if (event.status !== undefined) liveStat.status = event.status;
         if (cfg.autoDisableInCombat && inCombat && !wasCombat && cfg.enabled) {
             log('combat detected — multiplier suspended (auto-disable-in-combat)');
             // Replay last cached movetype at 1.0x so the server reads our
             // real speed again immediately.
             replayCachedMoveAt(1.0);
-            applyIndicator(false);
+            refreshIndicator();
             broadcastUiState();
         } else if (cfg.autoDisableInCombat && !inCombat && wasCombat && cfg.enabled) {
             log('combat ended — multiplier resumed');
             replayCachedMoveAt(); // resume per-field
-            applyIndicator(true);
+            refreshIndicator();
             broadcastUiState();
         }
     });
@@ -594,12 +603,6 @@ module.exports = function Speedhack(mod) {
             }
         });
     } catch (_) {}
-
-    function headingVec(w) {
-        const a = Number(w);
-        if (!Number.isFinite(a)) return { x: 1, y: 0, z: 0 };
-        return { x: Math.cos(a), y: Math.sin(a), z: 0 };
-    }
 
     function destDir(loc, dest, fallback) {
         if (!loc || !dest) return fallback;
@@ -718,150 +721,12 @@ module.exports = function Speedhack(mod) {
         return changed;
     }
 
-    // Mode 1 foot 1, Mode 2 foot 8, Mode 3 foot 3, Mode 4 foot 7.
-    // Mount + real fly: type 7.
-    function groundFlyType() {
-        if (mounted) return 7;
-        const m = currentFlyMode();
-        if (m === 2) return 8;
-        if (m === 3) return 3;
-        if (m === 4) return 7;
-        return 1;
-    }
-
-    function flatGroundFlyPacket(loc, dest, time, w) {
-        const z = Number(loc.z);
-        const look = headingVec(w);
-        const destFlat = dest
-            ? vec3(dest.x, dest.y, z)
-            : vec3(loc.x, loc.y, z);
-        return {
-            type: groundFlyType(),
-            loc: vec3(loc.x, loc.y, z),
-            dest: destFlat,
-            time: time || 0,
-            control: look,
-            direction: destDir(vec3(loc.x, loc.y, z), destFlat, look),
-        };
-    }
-
-    function sendGroundHover(loc, dest, time, w) {
-        if (!loc) return false;
-        rememberGroundZ(loc);
-        const packet = flatGroundFlyPacket(loc, dest, time, w);
-        // Foot 3.0x type 7 already stays connected. A 3.0x mount is much
-        // faster; those injected type-7 steps still trip the 10s average.
-        // Learn cruise on foot, cap only while mounted (same as air boost).
-        if (!mounted) learnCruiseFromMove(packet.loc, packet.time);
-        else capPacketIfTooFast(packet, true);
-        rememberSentFly(packet);
-        return sendFlyingLocation(packet);
-    }
-
-    const SINK_SLACK = 25;
-    function liftSunkenZ(event) {
-        if (!cfg.flyLocInject || lastGroundZ == null || !event) return false;
-        const minZ = lastGroundZ - SINK_SLACK;
-        let changed = false;
-        if (event.loc && event.loc.z < minZ) {
-            event.loc = vec3(event.loc.x, event.loc.y, lastGroundZ);
-            changed = true;
-        }
-        if (event.dest && event.dest.z < minZ) {
-            event.dest = vec3(event.dest.x, event.dest.y, lastGroundZ);
-            changed = true;
-        }
-        return changed;
-    }
-
-    // Ground C_PLAYER_LOCATION types → flying types (tera-data comments).
-    function flyingTypeFromGround(groundType) {
-        switch (groundType) {
-            case 7:
-            case 9:
-                return 0; // hover
-            case 2:
-            case 10:
-                return 7; // descend
-            case 5:
-                return 6; // ascend
-            default:
-                return 2; // forward
-        }
-    }
-
-    function resolveFlyLocType(groundType) {
-        const raw = cfg.flyLocType;
-        if (raw === 'auto' || raw === 'map') return flyingTypeFromGround(groundType);
-        const n = parseInt(raw, 10);
-        return Number.isFinite(n) ? n : 7;
-    }
-
-    function sendFlyingLocation(packet) {
-        injectingFlyLoc = true;
-        try {
-            try {
-                mod.send('C_PLAYER_FLYING_LOCATION', '*', packet);
-                return true;
-            } catch (_) {
-                try {
-                    mod.send('C_PLAYER_FLYING_LOCATION', 4, packet);
-                    return true;
-                } catch (err) {
-                    log(`flytest send failed: ${err.message}`);
-                    return false;
-                }
-            }
-        } finally {
-            injectingFlyLoc = false;
-        }
-    }
-
-    function isFootTravelType(t) {
-        return t === 0 || t === 1 || t === 8;
-    }
-
     function isRewritableGroundLocType(t) {
         return t === 0 || t === 1 || t === 8;
     }
 
-    function plantOnGround(event) {
-        if (!cfg.flyLocInject) return;
-        if (!cfg.enabled || cfg.multiplier <= 1.0) return;
-        if (plantingGround) return;
-        const loc = event && event.loc;
-        if (!loc) return;
-        rememberGroundZ(loc);
-        const dest = (event.dest && event.dest.x != null) ? event.dest : loc;
-        const pkt = {
-            loc,
-            w: event.w != null ? event.w : (lastLocPacket && lastLocPacket.w) || 0,
-            lookDirection: (lastLocPacket && lastLocPacket.lookDirection != null)
-                ? lastLocPacket.lookDirection
-                : (event.w || 0),
-            dest,
-            type: 7,
-            jumpDistance: 0,
-            inShuttle: !!(lastLocPacket && lastLocPacket.inShuttle),
-            time: event.time != null ? event.time : (lastLocPacket && lastLocPacket.time) || 0,
-        };
-        plantingGround = true;
-        try {
-            mod.send('C_PLAYER_LOCATION', 5, pkt);
-        } catch (_) {}
-        plantingGround = false;
-    }
-
     // Run/walk → type 2 while the location tick is on. Jump follows that tick.
     mod.hook('C_PLAYER_LOCATION', 5, { order: -10, filter: { fake: false } }, (event) => {
-        if (plantingGround) return;
-        if (cfg.flyLocInject) {
-            if (!cfg.enabled || cfg.multiplier <= 1.0) return;
-            rememberGroundZ(event.loc);
-            if (!isFootTravelType(event.type)) return;
-            if (!sendGroundHover(event.loc, event.dest, event.time, event.w)) return;
-            return false;
-        }
         const incoming = Number(event.type);
         const jumpMode = currentJumpLocType();
         const hideJump = jumpMode === -2;
@@ -918,7 +783,6 @@ module.exports = function Speedhack(mod) {
     // Modes 1–4 (those replace type 2). Rewrite C_PLAYER_FLYING_LOCATION to
     // type 7 (Mode 4 air rule). Cap boost; cap harder on a flying mount.
     function rewriteRealFlyingPacket(event) {
-        if (injectingFlyLoc) return;
         flying = true;
         lastClientFlyType = event.type;
         if (Number(cfg.flyLocType) === -1) return;
@@ -962,45 +826,9 @@ module.exports = function Speedhack(mod) {
         }, 50);
     });
 
-    // Plant a real ground stop before the skill. Another hover here was
-    // burying you: the server snapshotted fly-Z, then the auto put you under.
-    function refreshZBeforeSkill(event) {
-        plantOnGround(event);
-    }
-    const skillLocPackets = [
-        'C_START_SKILL',
-        'C_START_COMBO_INSTANT_SKILL',
-        'C_START_INSTANCE_SKILL',
-        'C_START_TARGETED_SKILL',
-        'C_NOTIFY_LOCATION_IN_ACTION',
-        'C_NOTIFY_LOCATION_IN_DASH',
-    ];
-    for (const name of skillLocPackets) {
-        try {
-            mod.hook(name, '*', { order: -10, filter: { fake: false } }, refreshZBeforeSkill);
-        } catch (_) {}
-    }
-
-    // If the server still answers with a sunk Z, keep the client on last ground Z.
-    function liftIfMe(event) {
-        if (!cfg.flyLocInject) return;
-        if (event.gameId != null || event.id != null) {
-            if (!myGameId) grabGameId();
-            const id = event.gameId != null ? event.gameId : event.id;
-            if (!myGameId || id == null || !sameId(id, myGameId)) return;
-        }
-        return liftSunkenZ(event) ? true : undefined;
-    }
-    for (const name of ['S_INSTANT_MOVE', 'S_ACTION_STAGE', 'S_ACTION_END', 'S_USER_LOCATION']) {
-        try {
-            mod.hook(name, '*', { order: 100, filter: { fake: false } }, liftIfMe);
-        } catch (_) {}
-    }
-
     // ----- the actual speed hooks -----
-    // S_USER_MOVETYPE is the primary signal: the server broadcasts your move
-    // state and the new speed values whenever they change (login, mount,
-    // stance change, etc.). We multiply the speed and forward.
+    // S_USER_MOVETYPE (gameId, w, type) has no speed field. It is cached so
+    // the locomotion refresh can replay the real move type.
     mod.hook('S_USER_MOVETYPE', '*', { filter: { fake: false } }, (event) => {
         if (!myGameId) grabGameId();
         const gid = (event.gameId != null) ? event.gameId : event.id;
@@ -1013,13 +841,10 @@ module.exports = function Speedhack(mod) {
             } catch (_) {}
         }
         if (!myGameId || gid == null || !sameId(gid, myGameId)) return;
-        // Cache un-modified values so we can restore on disable.
         lastMoveType = Object.assign({}, event);
         statsFromThisConnection = true;
         diag.lastMovePacketAt = Date.now();
         scheduleSaveRuntimeCache();
-        const changed = multiplySpeedFields(event); // per-field multipliers
-        return changed ? true : undefined;
     });
 
     // S_PLAYER_STAT_UPDATE carries your full stat block including walk/run
@@ -1038,6 +863,7 @@ module.exports = function Speedhack(mod) {
         diag.lastStatPacketAt = Date.now();
         if (event.hp !== undefined)    liveHp = event.hp;
         if (event.maxHp !== undefined) liveMaxHp = event.maxHp;
+        liveStat = {};
         seedMoveTypeFromStat(event);
         scheduleSaveRuntimeCache();
         const changed = multiplySpeedFields(event); // per-field speed
@@ -1067,6 +893,37 @@ module.exports = function Speedhack(mod) {
         if (!myGameId || id == null || !sameId(id, myGameId)) return;
         if (event.curHp !== undefined) liveHp = event.curHp;
         if (event.maxHp !== undefined) liveMaxHp = event.maxHp;
+    });
+
+    // The other live values in the STAT block. Each changes through its own
+    // packet, so a replayed STAT would otherwise repaint the MP bar, class
+    // resource, etc. with the value from the last real STAT.
+    function isMe(id) {
+        if (id == null) return true;     // self-only packet
+        if (!myGameId) grabGameId();
+        return !!myGameId && sameId(id, myGameId);
+    }
+    function hookLive(name, handler) {
+        try { mod.hook(name, '*', handler); } catch (_) { /* not in this patch */ }
+    }
+    hookLive('S_PLAYER_CHANGE_MP', (event) => {
+        if (!isMe(event.target)) return;
+        if (event.currentMp !== undefined) liveStat.mp = event.currentMp;
+        if (event.maxMp !== undefined)     liveStat.maxMp = event.maxMp;
+    });
+    hookLive('S_PLAYER_CHANGE_STAMINA', (event) => {
+        if (event.current !== undefined) liveStat.stamina = event.current;
+        if (event.max !== undefined)     liveStat.staminaMax = event.max;
+    });
+    hookLive('S_PLAYER_CHANGE_DRAIN', (event) => {
+        if (event.drain !== undefined) liveStat.drain = event.drain;
+    });
+    hookLive('S_PLAYER_CHANGE_FLIGHT_ENERGY', (event) => {
+        if (event.energy !== undefined) liveStat.flightEnergy = event.energy;
+    });
+    hookLive('S_CREATURE_LIFE', (event) => {
+        if (event.gameId == null || !isMe(event.gameId)) return;
+        if (event.alive !== undefined) liveStat.alive = event.alive;
     });
 
     // Also subtract damage as soon as a hit lands. S_EACH_SKILL_RESULT arrives
@@ -1197,20 +1054,16 @@ module.exports = function Speedhack(mod) {
     }
 
     // Some sessions never send S_USER_MOVETYPE (or it arrives before we know
-    // our gameId). Locomotion refresh still needs a move-type packet, so copy
-    // speed fields from the live STAT block until a real MOVETYPE arrives.
+    // our gameId). Locomotion refresh still needs a move-type packet, so seed
+    // one until a real MOVETYPE arrives.
     function seedMoveTypeFromStat(event) {
         if (lastMoveType || !event) return;
         if (!myGameId) grabGameId();
-        const pkt = {
+        lastMoveType = {
             gameId: myGameId,
             w: currentHeading(),
             type: 7,
         };
-        for (const f of Object.keys(SPEED_FIELD_CATEGORIES)) {
-            if (event[f] !== undefined && event[f] !== null) pkt[f] = event[f];
-        }
-        lastMoveType = pkt;
     }
 
     function isMountedNow() {
@@ -1299,6 +1152,9 @@ module.exports = function Speedhack(mod) {
         const pkt = Object.assign({}, lastStatUpdate);
         if (liveHp !== null && pkt.hp !== undefined) pkt.hp = liveHp;
         if (liveMaxHp !== null && pkt.maxHp !== undefined) pkt.maxHp = liveMaxHp;
+        for (const [k, v] of Object.entries(liveStat)) {
+            if (pkt[k] !== undefined && v !== undefined && v !== null) pkt[k] = v;
+        }
         multiplySpeedFields(pkt, forceMultiplier);
         applyingStatReplay = true;
         try {
@@ -1346,50 +1202,87 @@ module.exports = function Speedhack(mod) {
     }
 
     // ----- indicator -----
+    let indicatorTimer = null;
     function scheduleStartupIndicator() {
-        if (!cfg.enabled || !cfg.showIndicator || !myGameId) return;
+        // The client drops fake abnormalities on spawn / zone change.
+        indicatorShownId = 0;
+        if (!myGameId) return;
         // Client may not accept fake abnormalities until shortly after spawn.
-        indicatorActive = false;
-        mod.setTimeout(() => applyIndicator(true), 800);
+        if (indicatorTimer) {
+            try { mod.clearTimeout(indicatorTimer); } catch (_) {}
+        }
+        indicatorTimer = mod.setTimeout(() => {
+            indicatorTimer = null;
+            refreshIndicator();
+        }, 800);
     }
 
-    function applyIndicator(on) {
-        if (!myGameId) return;
-        if (on && !cfg.showIndicator) return;
-        if (on === indicatorActive) return;
-        const beginVersions = [5, 4, '*'];
-        const endVersions   = [1, '*'];
+    function wantIndicator() {
+        return !!(cfg.enabled && cfg.showIndicator && !(cfg.autoDisableInCombat && inCombat));
+    }
+
+    function indicatorId() {
+        const n = Math.trunc(Number(cfg.indicatorAbnormalityId));
+        return n > 0 ? n : 0;
+    }
+
+    function sendIndicator(on, id) {
+        const versions = on ? ['*', 4] : ['*', 1];
         let lastErr = null;
-        const versions = on ? beginVersions : endVersions;
         for (const v of versions) {
             try {
                 if (on) {
                     mod.send('S_ABNORMALITY_BEGIN', v, {
-                        target: myGameId, source: myGameId,
-                        id: cfg.indicatorAbnormalityId,
+                        target: myGameId, source: myGameId, id,
                         duration: 0x7fffffff, unk: 0, stacks: 1,
                     });
                 } else {
-                    mod.send('S_ABNORMALITY_END', v, {
-                        target: myGameId, id: cfg.indicatorAbnormalityId,
-                    });
+                    mod.send('S_ABNORMALITY_END', v, { target: myGameId, id });
                 }
-                indicatorActive = on;
-                return;
+                return true;
             } catch (e) { lastErr = e; }
         }
         log(`indicator ${on ? 'BEGIN' : 'END'} failed: ${lastErr ? lastErr.message : 'unknown'}`);
+        return false;
+    }
+
+    // Bring the client's buff icon in line with the settings: show it, hide
+    // it, or swap it when the abnormality id changed while it was shown.
+    function refreshIndicator() {
+        if (!myGameId) grabGameId();
+        if (!myGameId) return;
+        const want = wantIndicator() ? indicatorId() : 0;
+        if (want === indicatorShownId) return;
+        if (indicatorShownId) {
+            sendIndicator(false, indicatorShownId);
+            indicatorShownId = 0;
+        }
+        if (want && sendIndicator(true, want)) indicatorShownId = want;
     }
 
     // ----- enable/disable chokepoint -----
     function persistSettings() {
+        if (persistTimer) {
+            try { mod.clearTimeout(persistTimer); } catch (_) {}
+            persistTimer = null;
+        }
         try { if (typeof mod.saveSettings === 'function') mod.saveSettings(); } catch (_) {}
+    }
+    // For rapid changes (multiplier slider): one disk write after they stop.
+    function schedulePersistSettings() {
+        if (persistTimer) {
+            try { mod.clearTimeout(persistTimer); } catch (_) {}
+        }
+        persistTimer = mod.setTimeout(() => {
+            persistTimer = null;
+            persistSettings();
+        }, 400);
     }
     function setEnabled(on, source) {
         const changed = cfg.enabled !== on;
         cfg.enabled = on;
         if (source !== 'login') {
-            applyIndicator(on && !(cfg.autoDisableInCombat && inCombat));
+            refreshIndicator();
             locomotionRefreshPending = true;
             // Replay STAT, then force the same locomotion rebuild that
             // mount/dismount does, so on/off is visible without remounting.
@@ -1464,16 +1357,26 @@ module.exports = function Speedhack(mod) {
         ].join('\n');
     }
 
-    function stopAhk() {
+    // A hold that is still down when the watcher goes away will never see
+    // its key-up, so release it here instead of leaving speed stuck on.
+    function releaseHeldHotkey(sendPackets) {
+        if (!hotkeyHeldOn) return;
+        hotkeyHeldOn = false;
+        if (sendPackets) setEnabled(false, 'hotkey/hold');
+        else cfg.enabled = false;
+    }
+
+    function stopAhk(sendPackets = true) {
         ahkStartGen += 1;
         if (ahkStartTimer) {
             try { mod.clearTimeout(ahkStartTimer); } catch (_) {}
             ahkStartTimer = null;
         }
+        releaseHeldHotkey(sendPackets);
         if (!ahkProc) return;
-        try { ahkProc.kill(); } catch (_) {}
+        const proc = ahkProc;
         ahkProc = null;
-        hotkeyHeldOn = false;
+        try { proc.kill(); } catch (_) {}
     }
 
     function spawnAhk() {
@@ -1497,31 +1400,48 @@ module.exports = function Speedhack(mod) {
             return log(`hotkey: AutoHotkey.exe not found at "${exe}". Install AHK v2 or fix ahkPath.`);
         }
 
+        let proc;
         try {
-            ahkProc = spawn(exe, [hotkeyRuntimePath()], {
+            proc = spawn(exe, [hotkeyRuntimePath()], {
                 stdio: ['ignore', 'pipe', 'pipe'],
                 windowsHide: true,
             });
         } catch (e) { return log(`hotkey: spawn failed: ${e.message}`); }
+        ahkProc = proc;
 
-        ahkProc.stdout.setEncoding('utf8');
-        ahkProc.stdout.on('data', (chunk) => {
-            for (const raw of String(chunk).split(/\r?\n/)) {
+        // Every handler checks it still belongs to the current watcher: a
+        // killed one can exit (or flush output) after its replacement started.
+        let pendingOut = '';
+        proc.stdout.setEncoding('utf8');
+        proc.stdout.on('data', (chunk) => {
+            if (ahkProc !== proc) return;
+            pendingOut += String(chunk);
+            const lines = pendingOut.split(/\r?\n/);
+            pendingOut = lines.pop();
+            for (const raw of lines) {
                 const line = raw.trim().toLowerCase();
                 if (line === 'down') onHotkeyDown();
                 else if (line === 'up') onHotkeyUp();
             }
         });
-        ahkProc.stderr.setEncoding('utf8');
-        ahkProc.stderr.on('data', (chunk) => {
+        proc.stderr.setEncoding('utf8');
+        proc.stderr.on('data', (chunk) => {
+            if (ahkProc !== proc) return;
             const msg = String(chunk).trim();
             if (msg) log(`hotkey: AHK ${msg}`);
         });
-        ahkProc.on('exit', (code) => {
-            if (ahkProc) log(`hotkey: AHK watcher exited (${code})`);
+        proc.on('exit', (code) => {
+            if (ahkProc !== proc) return;
             ahkProc = null;
+            log(`hotkey: AHK watcher exited (${code})`);
+            releaseHeldHotkey(true);
         });
-        ahkProc.on('error', (err) => log(`hotkey: AHK error: ${err.message}`));
+        proc.on('error', (err) => {
+            if (ahkProc !== proc) return;
+            ahkProc = null;
+            log(`hotkey: AHK error: ${err.message}`);
+            releaseHeldHotkey(true);
+        });
 
         log(`hotkey armed: ${keys.join(' + ')} (${cfg.hotkeyMode})`);
     }
@@ -1543,7 +1463,7 @@ module.exports = function Speedhack(mod) {
         const now = Date.now();
         if (now - lastHotkeyAt < 80) return;
         lastHotkeyAt = now;
-        if ((cfg.hotkeyMode || 'hold') === 'hold') {
+        if (cfg.hotkeyMode === 'hold') {
             hotkeyHeldOn = true;
             setEnabled(true, 'hotkey/hold');
         } else {
@@ -1551,14 +1471,20 @@ module.exports = function Speedhack(mod) {
         }
     }
     function onHotkeyUp() {
-        if ((cfg.hotkeyMode || 'hold') === 'hold' && hotkeyHeldOn) {
+        if (hotkeyHeldOn) {
             hotkeyHeldOn = false;
             setEnabled(false, 'hotkey/hold');
         }
     }
 
     // ----- chat commands -----
+    // Any command may change settings; keep an open GUI in sync so its next
+    // save cannot write the old values back.
     mod.command.add(['spd', 'speedhack'], (...args) => {
+        try { handleCommand(...args); } finally { pushUiConfig(); }
+    });
+
+    function handleCommand(...args) {
         const sub = (args[0] || '').toLowerCase();
 
         if (sub === '') { setEnabled(!cfg.enabled, 'cmd/toggle'); return; }
@@ -1624,15 +1550,8 @@ module.exports = function Speedhack(mod) {
 
         if (sub === 'combat') {
             cfg.autoDisableInCombat = !cfg.autoDisableInCombat;
-            if (cfg.enabled && inCombat) {
-                if (cfg.autoDisableInCombat) {
-                    replayCachedMoveAt(1.0);
-                    applyIndicator(false);
-                } else {
-                    replayCachedMoveAt();
-                    applyIndicator(true);
-                }
-            }
+            if (cfg.enabled && inCombat) replayCachedMoveAt();   // per-field gate applies the combat rule
+            refreshIndicator();
             persistSettings();
             return log(`autoDisableInCombat=${cfg.autoDisableInCombat}`);
         }
@@ -1643,14 +1562,13 @@ module.exports = function Speedhack(mod) {
                 const id = parseInt(arg, 10);
                 if (isNaN(id) || id <= 0) return log('usage: spd ind <abnormality id>');
                 cfg.indicatorAbnormalityId = id;
-                if (cfg.enabled && cfg.showIndicator) {
-                    indicatorActive = false;
-                    applyIndicator(true);
-                }
+                refreshIndicator();   // ends the old id before showing the new one
+                persistSettings();
                 return log(`indicatorAbnormalityId=${id}`);
             }
             cfg.showIndicator = !cfg.showIndicator;
-            applyIndicator(cfg.enabled && cfg.showIndicator);
+            refreshIndicator();
+            persistSettings();
             return log(`showIndicator=${cfg.showIndicator}`);
         }
 
@@ -1658,6 +1576,7 @@ module.exports = function Speedhack(mod) {
             const id = parseInt(args[1], 10);
             if (isNaN(id) || id < 0 || id > 999999) return log('usage: spd item <0..999999>');
             cfg.triggerItemId = id;
+            persistSettings();
             return log(`triggerItemId=${id}${id === 0 ? ' (disabled)' : ''}`);
         }
 
@@ -1665,13 +1584,25 @@ module.exports = function Speedhack(mod) {
             const key = (args[1] || '').trim();
             cfg.hotkey = key;
             startAhk();
+            persistSettings();
             return log(key ? `hotkey="${key}" (re-armed)` : 'hotkey cleared');
         }
         if (sub === 'hotkeymode') {
             const m = (args[1] || '').toLowerCase();
             if (m !== 'toggle' && m !== 'hold') return log('usage: spd hotkeymode toggle|hold');
+            if (m !== 'hold') releaseHeldHotkey(true);
             cfg.hotkeyMode = m;
+            persistSettings();
             return log(`hotkeyMode=${m}`);
+        }
+        if (sub === 'uihotkey') {
+            const raw = args.slice(1).join(' ').trim();
+            if (!raw) return log(`uiHotkey=${uiHotkeyAccel() || '(off)'}${uiHotkeyRegistered ? '' : ' (not registered)'}`);
+            cfg.uiHotkey = /^(off|none|-)$/i.test(raw) ? '' : raw;
+            registerUiHotkey();
+            persistSettings();
+            if (!cfg.uiHotkey) return log('UI hotkey off (use spd ui)');
+            return log(`uiHotkey=${cfg.uiHotkey}${uiHotkeyRegistered ? '' : ' (not registered)'}`);
         }
         if (sub === 'loctype') {
             const arg = (args[1] || '').toLowerCase();
@@ -1692,10 +1623,19 @@ module.exports = function Speedhack(mod) {
         if (sub === 'reloadhk') { startAhk(); return; }
         if (sub === 'ui')       { openUi(); return; }
         if (sub === 'reset') {
+            // Defaults are off: put the client back to 1.0x first.
+            if (cfg.enabled) {
+                cfg.enabled = false;
+                replayCachedMoveAt(1.0);
+            }
+            hotkeyHeldOn = false;
             applyFactorySettings();
+            normalizeLoadedSettings();
             lockPacketTypes();
-            try { if (typeof mod.saveSettings === 'function') mod.saveSettings(); } catch (_) {}
+            persistSettings();
+            refreshIndicator();
             startAhk();
+            registerUiHotkey();
             broadcastUiState();
             return log('Settings reset to first-install defaults.');
         }
@@ -1721,16 +1661,17 @@ module.exports = function Speedhack(mod) {
                 const parsed = JSON.parse(raw);
                 const next = (parsed && parsed.data) ? parsed.data : parsed;
                 if (!next || typeof next !== 'object') return log('reloadcfg: config.json missing "data" object');
+                const wasEnabled = cfg.enabled;
+                hotkeyHeldOn = false;
                 for (const k of Object.keys(cfg)) delete cfg[k];
                 Object.assign(cfg, next);
-                stripRemovedSettings();
+                normalizeLoadedSettings();
                 lockPacketTypes();
-                try { if (typeof mod.saveSettings === 'function') mod.saveSettings(); } catch (_) {}
-                if (uiWindow && !uiWindow.isDestroyed()) {
-                    uiWindow.webContents.send('spd-config', JSON.parse(JSON.stringify(cfg)));
-                }
-                if (cfg.enabled) replayCachedMoveAt();
+                persistSettings();
+                if (cfg.enabled || wasEnabled) replayCachedMoveAt();
+                refreshIndicator();
                 startAhk();
+                registerUiHotkey();
                 log(`reloadcfg: config.json reloaded (multiplier=${cfg.multiplier} hotkey=${cfg.hotkey || '(none)'})`);
             } catch (e) {
                 log(`reloadcfg failed: ${e.message}`);
@@ -1738,25 +1679,41 @@ module.exports = function Speedhack(mod) {
             return;
         }
 
-        log('cmds: spd | s | on | off | mult <n> | walk|run <n|off> | preset <name> | combat | ind [id] | item <id> | hotkey <k> | hotkeymode toggle|hold | reloadhk | ui | rl | reload | reloadcfg');
-    });
+        log('cmds: spd | s | on | off | mult <n> | walk|run <n|off> | preset <name> | combat | ind [id] | item <id> | hotkey <k> | hotkeymode toggle|hold | reloadhk | ui | uihotkey [accel|off] | rl | reload | reloadcfg');
+    }
 
     // ===== GUI window =====
+    const DEFAULT_UI_HOTKEY = 'Control+Shift+S';
+    function uiHotkeyAccel() {
+        if (cfg.uiHotkey == null) return DEFAULT_UI_HOTKEY;
+        return String(cfg.uiHotkey).trim();
+    }
+
+    // Electron global shortcuts are system-wide: while Toolbox runs, the key
+    // stops reaching every other app. Blank cfg.uiHotkey turns it off.
     function registerUiHotkey() {
+        unregisterUiHotkey();
         if (!electronMod || !electronMod.globalShortcut) return;
+        const accel = uiHotkeyAccel();
+        if (!accel) return;
+        const gs = electronMod.globalShortcut;
         try {
-            if (electronMod.globalShortcut.isRegistered('Control+Shift+S'))
-                electronMod.globalShortcut.unregister('Control+Shift+S');
-            uiHotkeyRegistered = electronMod.globalShortcut.register('Control+Shift+S', toggleUi);
+            // Never take over a key another mod or connection registered.
+            if (gs.isRegistered(accel)) {
+                log(`UI hotkey ${accel} is already in use in Toolbox. Use spd ui, or spd uihotkey <key>.`);
+                return;
+            }
+            if (gs.register(accel, toggleUi)) uiHotkeyRegistered = accel;
+            else log(`UI hotkey ${accel} could not be registered (another app owns it).`);
         } catch (e) {
-            log(`UI hotkey: ${e.message}`);
+            log(`UI hotkey "${accel}": ${e.message}`);
         }
     }
 
     function unregisterUiHotkey() {
-        if (!electronMod || !electronMod.globalShortcut || !uiHotkeyRegistered) return;
-        try { electronMod.globalShortcut.unregister('Control+Shift+S'); } catch (_) {}
-        uiHotkeyRegistered = false;
+        if (!uiHotkeyRegistered) return;
+        try { electronMod.globalShortcut.unregister(uiHotkeyRegistered); } catch (_) {}
+        uiHotkeyRegistered = null;
     }
 
     const UI_MIN_W = 400;
@@ -1764,10 +1721,9 @@ module.exports = function Speedhack(mod) {
     const UI_DEFAULT_W = 540;
     const UI_DEFAULT_H = 920;
 
-    function persistUiGeometry() {
-        if (!uiGeometryReady) return;
-        if (!uiWindow || uiWindow.isDestroyed()) return;
-        const bounds = uiWindow.getBounds();
+    function persistUiGeometry(win) {
+        if (!win || win.isDestroyed()) return;
+        const bounds = win.getBounds();
         if (!Number.isFinite(bounds.x) || !Number.isFinite(bounds.y)) return;
         cfg.uiX = bounds.x;
         cfg.uiY = bounds.y;
@@ -1775,18 +1731,7 @@ module.exports = function Speedhack(mod) {
             cfg.uiWidth = bounds.width;
             cfg.uiHeight = bounds.height;
         }
-        try { if (typeof mod.saveSettings === 'function') mod.saveSettings(); } catch (_) {}
-    }
-
-    function schedulePersistUiGeometry() {
-        if (!uiGeometryReady) return;
-        if (uiSaveTimer) {
-            try { mod.clearTimeout(uiSaveTimer); } catch (_) {}
-        }
-        uiSaveTimer = mod.setTimeout(() => {
-            uiSaveTimer = null;
-            persistUiGeometry();
-        }, 250);
+        persistSettings();
     }
 
     function savedUiBounds() {
@@ -1833,7 +1778,6 @@ module.exports = function Speedhack(mod) {
         if (uiWindow && !uiWindow.isDestroyed()) { uiWindow.focus(); return; }
 
         const { BrowserWindow, ipcMain } = electronMod;
-        uiGeometryReady = false;
         const saved = savedUiBounds();
         const winOpts = {
             width: saved.width,
@@ -1858,76 +1802,71 @@ module.exports = function Speedhack(mod) {
             winOpts.x = saved.x;
             winOpts.y = saved.y;
         }
-        uiWindow = new BrowserWindow(winOpts);
+        const win = new BrowserWindow(winOpts);
+        uiWindow = win;
+        const wcId = win.webContents.id;
+        // Geometry state belongs to this window, so a window that is still
+        // closing can never reset or overwrite the state of a newer one.
+        let geometryReady = false;
+        let geometryTimer = null;
+        const scheduleGeometry = () => {
+            if (!geometryReady) return;
+            if (geometryTimer) {
+                try { mod.clearTimeout(geometryTimer); } catch (_) {}
+            }
+            geometryTimer = mod.setTimeout(() => {
+                geometryTimer = null;
+                persistUiGeometry(win);
+            }, 250);
+        };
         try {
-            uiWindow.setResizable(true);
-            uiWindow.setMaximizable(true);
-            uiWindow.setMinimumSize(UI_MIN_W, UI_MIN_H);
+            win.setResizable(true);
+            win.setMaximizable(true);
+            win.setMinimumSize(UI_MIN_W, UI_MIN_H);
         } catch (_) {}
-        applySavedUiBounds(uiWindow);
-        uiWindow.removeMenu();
-        uiWindow.loadFile(path.join(__dirname, 'ui', 'index.html'));
-        uiWindow.once('ready-to-show', () => {
-            applySavedUiBounds(uiWindow);
-            uiWindow.show();
-            uiGeometryReady = true;
+        applySavedUiBounds(win);
+        win.removeMenu();
+        win.loadFile(path.join(__dirname, 'ui', 'index.html'));
+        win.once('ready-to-show', () => {
+            if (win.isDestroyed()) return;
+            applySavedUiBounds(win);
+            win.show();
+            geometryReady = true;
         });
 
-        const onRequest = () => {
-            if (uiWindow && !uiWindow.isDestroyed()) {
-                uiWindow.webContents.send('spd-config', JSON.parse(JSON.stringify(cfg)));
-                broadcastUiState();
-            }
+        // ipcMain is shared by every Toolbox connection (and every mod), so
+        // only act on messages sent by this window.
+        const fromWin = (evt) => !!(evt && evt.sender && evt.sender.id === wcId);
+
+        const onRequest = (evt) => {
+            if (!fromWin(evt)) return;
+            pushUiConfig();
         };
-        const onSave = (_evt, incoming) => {
+        const onSave = (evt, incoming) => {
+            if (!fromWin(evt)) return;
             if (!incoming || typeof incoming !== 'object') return;
-            const combatWas = cfg.autoDisableInCombat;
-            const knownKeys = [
-                'enabled', 'multiplier', 'autoDisableInCombat',
-                'showIndicator', 'indicatorAbnormalityId', 'triggerItemId',
-                'hotkey', 'hotkeyMode', 'ahkPath',
-            ];
-            for (const k of knownKeys) {
-                if (incoming[k] !== undefined && incoming[k] !== cfg[k]) cfg[k] = incoming[k];
-            }
-            if (incoming.groundLocType !== undefined) cfg.groundLocType = incoming.groundLocType;
-            if (incoming.flyLocType !== undefined) cfg.flyLocType = incoming.flyLocType;
-            lockPacketTypes();
-            if (incoming.presets && typeof incoming.presets === 'object') {
-                cfg.presets = Object.assign({}, cfg.presets || {}, incoming.presets);
-            }
-            if (incoming.fieldMultipliers && typeof incoming.fieldMultipliers === 'object') {
-                cfg.fieldMultipliers = Object.assign({}, cfg.fieldMultipliers || {}, incoming.fieldMultipliers);
-                if (cfg.fieldMultipliers) delete cfg.fieldMultipliers.gatherSpeed;
-                if (cfg.enabled) replayCachedMoveAt();
-            }
-            try { if (typeof mod.saveSettings === 'function') mod.saveSettings(); } catch (_) {}
-            if (incoming.hotkey !== undefined || incoming.hotkeyMode !== undefined || incoming.ahkPath !== undefined) {
-                startAhk();
-            }
-            if (incoming.autoDisableInCombat !== undefined && incoming.autoDisableInCombat !== combatWas
-                && cfg.enabled && inCombat) {
-                if (cfg.autoDisableInCombat) {
-                    replayCachedMoveAt(1.0);
-                    applyIndicator(false);
-                } else {
-                    replayCachedMoveAt();
-                    applyIndicator(true);
-                }
-            }
+            applyUiPatch(incoming);
         };
-        const onToggle = (_evt, on) => setEnabled(!!on, 'ui');
-        const onReloadHk = () => startAhk();
-        const onPreset = (_evt, name) => {
-            if (typeof name !== 'string') return;
+        const onToggle = (evt, on) => {
+            if (!fromWin(evt)) return;
+            setEnabled(!!on, 'ui');
+        };
+        const onReloadHk = (evt) => {
+            if (!fromWin(evt)) return;
+            startAhk();
+        };
+        const onPreset = (evt, name) => {
+            if (!fromWin(evt) || typeof name !== 'string') return;
             applyPreset(name);
         };
-        const onMult = (_evt, v) => {
+        const onMult = (evt, v) => {
+            if (!fromWin(evt)) return;
             const n = clampMultiplier(v);
+            if (n === Number(cfg.multiplier)) return;
             cfg.multiplier = n;
             if (cfg.enabled) replayCachedMoveAt();
             broadcastUiState();
-            persistSettings();
+            schedulePersistSettings();   // slider drags: one disk write at the end
         };
 
         ipcMain.on('spd-request-config', onRequest);
@@ -1937,32 +1876,131 @@ module.exports = function Speedhack(mod) {
         ipcMain.on('spd-preset',          onPreset);
         ipcMain.on('spd-mult',            onMult);
 
-        uiWindow.on('move', schedulePersistUiGeometry);
-        uiWindow.on('moved', schedulePersistUiGeometry);
-        uiWindow.on('resize', schedulePersistUiGeometry);
-        uiWindow.on('close', () => persistUiGeometry());
-        uiWindow.on('closed', () => {
-            if (uiSaveTimer) {
-                try { mod.clearTimeout(uiSaveTimer); } catch (_) {}
-                uiSaveTimer = null;
+        win.on('move', scheduleGeometry);
+        win.on('moved', scheduleGeometry);
+        win.on('resize', scheduleGeometry);
+        win.on('close', () => { if (geometryReady) persistUiGeometry(win); });
+        win.on('closed', () => {
+            if (geometryTimer) {
+                try { mod.clearTimeout(geometryTimer); } catch (_) {}
+                geometryTimer = null;
             }
-            uiGeometryReady = false;
+            geometryReady = false;
             ipcMain.removeListener('spd-request-config', onRequest);
             ipcMain.removeListener('spd-save',            onSave);
             ipcMain.removeListener('spd-toggle',          onToggle);
             ipcMain.removeListener('spd-reloadhk',        onReloadHk);
             ipcMain.removeListener('spd-preset',          onPreset);
             ipcMain.removeListener('spd-mult',            onMult);
-            uiWindow = null;
+            if (uiWindow === win) uiWindow = null;
         });
     }
 
     function closeUi() {
-        if (uiWindow && !uiWindow.isDestroyed()) {
-            persistUiGeometry();
-            try { uiWindow.close(); } catch (_) {}
-        }
+        const win = uiWindow;
         uiWindow = null;
+        if (!win || win.isDestroyed()) return;
+        if (win.isVisible()) persistUiGeometry(win);
+        try { win.close(); } catch (_) {}
+    }
+
+    // Settings the GUI may change through spd-save. The GUI sends only the
+    // keys the user touched. enabled / multiplier have their own channels
+    // (spd-toggle / spd-mult) and are never taken from a save.
+    function sanitizeUiSetting(k, v) {
+        switch (k) {
+            case 'autoDisableInCombat':
+            case 'showIndicator':
+                return !!v;
+            case 'indicatorAbnormalityId': {
+                const n = Math.trunc(Number(v));
+                return n > 0 ? n : undefined;
+            }
+            case 'triggerItemId': {
+                const n = Math.trunc(Number(v));
+                return (Number.isFinite(n) && n >= 0 && n <= 999999) ? n : undefined;
+            }
+            case 'hotkeyMode':
+                return (v === 'hold' || v === 'toggle') ? v : undefined;
+            case 'hotkey':
+            case 'ahkPath':
+            case 'uiHotkey':
+                return v == null ? '' : String(v).trim();
+            default:
+                return undefined;
+        }
+    }
+
+    function sanitizeFieldMultiplier(v) {
+        if (v === null || v === undefined || v === '') return null;
+        const n = Number(v);
+        if (!Number.isFinite(n)) return undefined;
+        return Math.max(MIN_MULTIPLIER, Math.min(MAX_MULTIPLIER, n));
+    }
+
+    function applyUiPatch(incoming) {
+        const before = {
+            hotkey: cfg.hotkey,
+            hotkeyMode: cfg.hotkeyMode,
+            ahkPath: cfg.ahkPath,
+            uiHotkey: uiHotkeyAccel(),
+            combat: cfg.autoDisableInCombat,
+            fm: JSON.stringify(cfg.fieldMultipliers || {}),
+        };
+        const keys = [
+            'autoDisableInCombat', 'showIndicator', 'indicatorAbnormalityId', 'triggerItemId',
+            'hotkey', 'hotkeyMode', 'ahkPath', 'uiHotkey',
+        ];
+        for (const k of keys) {
+            if (incoming[k] === undefined) continue;
+            const v = sanitizeUiSetting(k, incoming[k]);
+            if (v !== undefined) cfg[k] = v;
+        }
+        if (incoming.groundLocType !== undefined || incoming.flyLocType !== undefined) {
+            if (incoming.groundLocType !== undefined) cfg.groundLocType = incoming.groundLocType;
+            if (incoming.flyLocType !== undefined) cfg.flyLocType = incoming.flyLocType;
+            lockPacketTypes();
+        }
+        if (incoming.presets && typeof incoming.presets === 'object') {
+            const next = Object.assign({}, cfg.presets || {});
+            for (const [name, v] of Object.entries(incoming.presets)) {
+                if (Number.isFinite(Number(v))) next[name] = clampMultiplier(v);
+            }
+            cfg.presets = next;
+        }
+        if (incoming.fieldMultipliers && typeof incoming.fieldMultipliers === 'object') {
+            const next = Object.assign({}, cfg.fieldMultipliers || {});
+            for (const [k, v] of Object.entries(incoming.fieldMultipliers)) {
+                const s = sanitizeFieldMultiplier(v);
+                if (s !== undefined) next[k] = s;
+            }
+            delete next.gatherSpeed;
+            cfg.fieldMultipliers = next;
+        }
+        persistSettings();
+
+        // Only restart / re-send what this save actually changed.
+        if (cfg.hotkey !== before.hotkey || cfg.hotkeyMode !== before.hotkeyMode || cfg.ahkPath !== before.ahkPath) {
+            startAhk();
+        }
+        if (uiHotkeyAccel() !== before.uiHotkey) registerUiHotkey();
+        const fmChanged = JSON.stringify(cfg.fieldMultipliers || {}) !== before.fm;
+        const combatChanged = cfg.autoDisableInCombat !== before.combat;
+        if (cfg.enabled && (fmChanged || (combatChanged && inCombat))) replayCachedMoveAt();
+        refreshIndicator();
+        pushUiConfig();
+    }
+
+    // Full settings snapshot for the GUI (on open, after a save, after any
+    // chat command), followed by the live state.
+    function pushUiConfig() {
+        if (!uiWindow || uiWindow.isDestroyed()) return;
+        try {
+            const snapshot = JSON.parse(JSON.stringify(cfg));
+            snapshot.uiHotkey = uiHotkeyAccel();
+            uiWindow.webContents.send('spd-config', snapshot);
+        } catch (_) {}
+        broadcastUiState();
     }
 
     function broadcastUiState() {
@@ -2000,27 +2038,32 @@ module.exports = function Speedhack(mod) {
             mod.setTimeout(() => {
                 if (!cfg.enabled) return;
                 replayCachedMoveAt();
-                applyIndicator(!(cfg.autoDisableInCombat && inCombat));
+                refreshIndicator();
             }, 150);
         }
     }
 
     this.destructor = () => {
-        if (landSpeedRestoreTimer) {
-            try { mod.clearTimeout(landSpeedRestoreTimer); } catch (_) {}
-            landSpeedRestoreTimer = null;
+        for (const t of [landSpeedRestoreTimer, indicatorTimer, cacheSaveTimer]) {
+            if (t) { try { mod.clearTimeout(t); } catch (_) {} }
         }
+        landSpeedRestoreTimer = null;
+        indicatorTimer = null;
+        cacheSaveTimer = null;
+        saveRuntimeCache();
+        try { if (indicatorShownId) sendIndicator(false, indicatorShownId); } catch (_) {}
+        indicatorShownId = 0;
+        try { replayCachedMoveAt(1.0); } catch (_) {}
+        // The 1.0x replay may have queued a retry; nothing may run after unload.
         if (replayRetryTimer) {
             try { mod.clearTimeout(replayRetryTimer); } catch (_) {}
             replayRetryTimer = null;
         }
         replayRetryForce = undefined;
-        saveRuntimeCache();
-        try { if (statsFromThisConnection) applyIndicator(false); } catch (_) {}
-        try { replayCachedMoveAt(1.0); } catch (_) {}
-        stopAhk();
+        stopAhk(false);
         unregisterUiHotkey();
         closeUi();
+        if (persistTimer) persistSettings();
         mod.command.remove(['spd', 'speedhack']);
     };
 };

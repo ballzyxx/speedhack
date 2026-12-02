@@ -15,4 +15,5 @@ module.exports = [
     { key: 'hotkey',                 name: 'Hotkey (e.g. xbutton1, F11, -). Blank = disabled',     type: 'string' },
     { key: 'hotkeyMode',             name: 'Hotkey behavior: "toggle" or "hold"',                  type: 'string' },
     { key: 'ahkPath',                name: 'AutoHotkey.exe path (only used if hotkey is set)',     type: 'string' },
+    { key: 'uiHotkey',               name: 'Window hotkey (system-wide, e.g. Control+Shift+S). Blank = off', type: 'string' },
 ];

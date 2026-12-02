@@ -1,5 +1,25 @@
 # Speedhack — Changelog
 
+## 2.67 (2026-12-02)
+
+### Fixed
+- Settings survive a `settingsVersion` bump. The migrator read Toolbox's arguments in the wrong order, so every bump reset `config.json` to defaults.
+- GUI saves send only the setting you changed. Every click used to restart the AHK watcher (which could leave a held hotkey stuck on), re-send stats, and write back values changed by chat commands.
+- The multiplier box takes decimals. A half-typed `3.` used to drop speed to 1.0x, then the next digit jumped to 10x. Dragging the slider sends at most ~10 updates a second and saves once.
+- On/off no longer repaints old MP, class resource, drain, flight energy, combat status, or alive flag. Only HP was kept current before.
+- A replaced AHK watcher can no longer orphan the new one. A hold that is down when the watcher stops is released.
+- Changing the indicator id removes the old buff icon first. The GUI "Show buff icon" switch applies right away.
+- `spd reset` puts speed back to 1.0x before it resets, and keeps the live stat cache so on/off still works.
+- Closing and quickly reopening the GUI no longer loses track of the new window.
+- The GUI only acts on messages from its own window, so two game clients no longer control each other.
+- GUI presets come from `config.json`.
+
+### Added
+- Window hotkey setting: GUI row, Toolbox setting `uiHotkey`, and `/8 spd uihotkey <key|off>`. Default stays Ctrl+Shift+S. Blank turns the system-wide shortcut off. It no longer takes a key another mod registered.
+
+### Removed
+- Unused fly-inject code and its hooks on skill, `S_ACTION_STAGE`, and `S_ACTION_END` packets.
+
 ## 2.66 (2026-11-24)
 
 ### Changed

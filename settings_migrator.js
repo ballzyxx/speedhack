@@ -1,7 +1,12 @@
-// Migrates old config.json layouts forward when settingsVersion in module.json
-// changes. Toolbox calls this with (oldVersion, oldSettings, newVersion);
-// we just merge the user's prior values onto the v1 defaults.
-module.exports = function migrate(oldVersion, oldSettings) {
+// Migrates config.json forward when settingsVersion in module.json changes.
+// Toolbox (bin/mod.js) calls migrator(fromVersion, toVersion, settings):
+//   fromVersion === null      → no config file yet (or it was corrupt)
+//   fromVersion === undefined → legacy file without a { version, data } wrapper
+//   otherwise                 → the version stored in config.json
+// The user's prior values are merged onto the current defaults.
+module.exports = function migrate(fromVersion, _toVersion, oldSettings) {
+    const from = Number(fromVersion) || 0;
+    const prior = (oldSettings && typeof oldSettings === 'object') ? oldSettings : {};
     const defaults = {
         enabled: false,
         multiplier: 1.0,
@@ -18,6 +23,7 @@ module.exports = function migrate(oldVersion, oldSettings) {
         hotkey: '-',
         hotkeyMode: 'toggle',
         ahkPath: '%ProgramFiles%\\AutoHotkey\\v2\\AutoHotkey64.exe',
+        uiHotkey: 'Control+Shift+S',
         uiX: null,
         uiY: null,
         uiWidth: 540,
@@ -39,26 +45,26 @@ module.exports = function migrate(oldVersion, oldSettings) {
         groundLocType: 2,
         jumpLocType: 2,
     };
-    const merged = Object.assign({}, defaults, oldSettings || {});
+    const merged = Object.assign({}, defaults, prior);
     // v6 defaulted the fly-loc experiment on. Restore normal movement unless
     // the user ticks it again after this version.
-    if (oldVersion < 7) {
+    if (from < 7) {
         merged.flyLocInject = false;
         merged.flyLocType = 7;
     }
-    if (oldVersion < 8) {
+    if (from < 8) {
         merged.flyLocMode = 0;
         merged.flyLocInject = false;
         merged.flyLocFoot8 = false;
         merged.flyLocFoot3 = false;
     }
-    if (oldVersion < 9) {
+    if (from < 9) {
         merged.groundLocType = 2;
     }
-    if (oldVersion < 10) {
+    if (from < 10) {
         merged.jumpLocType = -2;
     }
-    if (oldVersion < 11) {
+    if (from < 11) {
         merged.groundLocType = 2;
         merged.jumpLocType = 2;
         merged.flyLocMode = 0;
@@ -68,7 +74,7 @@ module.exports = function migrate(oldVersion, oldSettings) {
         merged.flyLocFoot7 = false;
         merged.flyLocType = 7;
     }
-    if (oldVersion < 12) {
+    if (from < 12) {
         merged.multiplier = 1;
         merged.flyLocType = -1;
     }
@@ -84,8 +90,8 @@ module.exports = function migrate(oldVersion, oldSettings) {
     delete merged.serverConfigSearchRoots;
     delete merged.serverConfigShares;
     delete merged.knownServers;
-    merged.presets = Object.assign({}, defaults.presets, (oldSettings && oldSettings.presets) || {});
-    merged.fieldMultipliers = Object.assign({}, defaults.fieldMultipliers, (oldSettings && oldSettings.fieldMultipliers) || {});
-    if (merged.fieldMultipliers) delete merged.fieldMultipliers.gatherSpeed;
+    merged.presets = Object.assign({}, defaults.presets, prior.presets || {});
+    merged.fieldMultipliers = Object.assign({}, defaults.fieldMultipliers, prior.fieldMultipliers || {});
+    delete merged.fieldMultipliers.gatherSpeed;
     return merged;
 };
