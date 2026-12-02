@@ -84,15 +84,16 @@ module.exports = function Speedhack(mod) {
     let mounted = false;
     let lastMountPacket = null;
     let flying = false;
-    let lastGroundZ = null;
     let lastClientFlyType = null;
     let lastRewrittenFlyType = null;
     let lastClientLocType = null;
     let lastRewrittenLocType = null;
     let lastLocMounted = null;
-    let lastSentFlyLoc = null;
-    let lastSentFlyTime = null;
     let cruiseFlySpeed = 0;
+    let flyReal = null;          // { loc, time } last flying position the client sent
+    let flySent = null;          // { loc, time } last flying position the server got
+    let injectingFly = false;
+    let landing = null;          // landing catch-up in progress
     let landSpeedRestoreTimer = null;
     let applyingStatReplay = false;
     let replayRetryTimer = null;
@@ -207,6 +208,13 @@ module.exports = function Speedhack(mod) {
         delete cfg.serverConfigSearchRoots;
         delete cfg.serverConfigShares;
         delete cfg.knownServers;
+        // Old fly-inject modes and jump types (always forced off / 2).
+        delete cfg.flyLocInject;
+        delete cfg.flyLocFoot8;
+        delete cfg.flyLocFoot3;
+        delete cfg.flyLocFoot7;
+        delete cfg.flyLocMode;
+        delete cfg.jumpLocType;
         delete cfg.forgeBurstMs;
         delete cfg.forgeQuietMs;
         delete cfg.safeScoreLimit;
@@ -230,75 +238,33 @@ module.exports = function Speedhack(mod) {
         if (cfg.hotkeyMode !== 'hold' && cfg.hotkeyMode !== 'toggle') cfg.hotkeyMode = 'toggle';
     }
     normalizeLoadedSettings();
-    function currentFlyMode() {
-        const m = Number(cfg.flyLocMode);
-        if (m === 1 || m === 2 || m === 3 || m === 4) return m;
-        if (!cfg.flyLocInject) return 0;
-        if (cfg.flyLocFoot7) return 4;
-        if (cfg.flyLocFoot3) return 3;
-        if (cfg.flyLocFoot8) return 2;
-        return 1;
-    }
-    function setFlyMode(_mode) {
-        cfg.flyLocMode = 0;
-        cfg.flyLocInject = false;
-        cfg.flyLocFoot8 = false;
-        cfg.flyLocFoot3 = false;
-        cfg.flyLocFoot7 = false;
-    }
+    // Two ticks, each either "rewrite" or "original":
+    //   cfg.groundLocType  2 = C_PLAYER_LOCATION run/walk/jump → type 2 (fall), -1 = original
+    //   cfg.flyLocType     7 = C_PLAYER_FLYING_LOCATION → type 7 (descend) + step cap, -1 = original
     function currentGroundLocType() {
-        const n = Number(cfg.groundLocType);
-        if (!Number.isFinite(n) || n < 0 || n > 8) return -1;
-        return n;
+        return Number(cfg.groundLocType) === -1 ? -1 : 2;
     }
-    function groundLocTypeName(n) {
-        const names = {
-            0: 'run', 1: 'walk', 2: 'fall', 3: 'type3', 4: 'type4',
-            5: 'jump', 6: 'type6', 7: 'stop', 8: 'type8',
-        };
-        return names[n] || String(n);
+    function flyLocTicked() {
+        return Number(cfg.flyLocType) === 7;
     }
     function setGroundLocType(type) {
         const n = Number(type);
         const original = type === 'off' || type === 'original' || type === 'real' || type === 'none' || n === -1;
         cfg.groundLocType = original ? -1 : 2;
-        cfg.flyLocMode = 0;
-        cfg.flyLocInject = false;
-        cfg.flyLocFoot8 = false;
-        cfg.flyLocFoot3 = false;
-        cfg.flyLocFoot7 = false;
-    }
-    function currentJumpLocType() {
-        const n = Number(cfg.jumpLocType);
-        if (n === -2) return -2;
-        if (!Number.isFinite(n) || n < 0 || n > 8) return -1;
-        return n;
-    }
-    function jumpLocTypeLabel(n) {
-        if (n === -2) return 'hide';
-        if (n < 0) return 'real';
-        return `${n} (${groundLocTypeName(n)})`;
-    }
-    function setJumpLocType(_type) {
-        cfg.jumpLocType = 2;
     }
     function lockPacketTypes() {
-        const flyOn = Number(cfg.flyLocType) === 7;
-        setGroundLocType(currentGroundLocType() < 0 ? -1 : 2);
-        setJumpLocType(2);
-        setFlyMode(0);
-        cfg.flyLocType = flyOn ? 7 : -1;
+        cfg.groundLocType = currentGroundLocType();
+        cfg.flyLocType = flyLocTicked() ? 7 : -1;
     }
     function packetTypeStatus() {
         const ground = currentGroundLocType() < 0
-            ? 'C_PLAYER_LOCATION original (does nothing)'
-            : 'C_PLAYER_LOCATION type 2 (fall)';
-        const fly = Number(cfg.flyLocType) === -1
-            ? 'C_PLAYER_FLYING_LOCATION original'
-            : 'C_PLAYER_FLYING_LOCATION type 7 (descend)';
-        return `${ground}. ${currentGroundLocType() < 0 ? 'Jump sends the original type.' : 'Jump is type 2.'} ${fly}.`;
+            ? 'C_PLAYER_LOCATION original'
+            : 'C_PLAYER_LOCATION run/walk/jump → type 2 (fall)';
+        const fly = flyLocTicked()
+            ? 'C_PLAYER_FLYING_LOCATION → type 7 (descend), step cap on'
+            : 'C_PLAYER_FLYING_LOCATION original';
+        return `${ground}. ${fly}. Both apply only while speedhack is on.`;
     }
-    // Ground packet is type 2 (fall) or the original client type. Jump follows that tick. Flying packet is type 7 (descend).
     lockPacketTypes();
 
     const clampMultiplier = (n) => {
@@ -514,14 +480,12 @@ module.exports = function Speedhack(mod) {
         lastMoveType = null;
         lastStatUpdate = null;
         lastLocPacket = null;
-        lastGroundZ = null;
         lastClientFlyType = null;
         lastRewrittenFlyType = null;
         lastClientLocType = null;
         lastRewrittenLocType = null;
         lastLocMounted = null;
-        lastSentFlyLoc = null;
-        lastSentFlyTime = null;
+        resetFlyTracking();
         cruiseFlySpeed = 0;
         liveHp = null;
         liveMaxHp = null;
@@ -530,13 +494,14 @@ module.exports = function Speedhack(mod) {
         statsFromThisConnection = false;
         // Keep the saved GUI. Entering a character does not reset the multiplier,
         // the packet ticks, or the master switch.
-        setFlyMode(0);
         broadcastUiState();
         mod.setTimeout(() => announceCurrentServer(), 0);
     });
 
     mod.hook('S_SPAWN_ME', '*', (event) => {
         if (event.gameId) myGameId = event.gameId;
+        // Teleport / zone change: the server placed us, so any fly gap is gone.
+        resetFlyTracking();
         scheduleStartupIndicator();
         announceCurrentServer();
     });
@@ -641,23 +606,49 @@ module.exports = function Speedhack(mod) {
         );
     }
 
-    function flyStepMs(time) {
-        const t = Number(time);
-        if (!Number.isFinite(t) || lastSentFlyTime == null) return 50;
-        const dt = t - lastSentFlyTime;
-        if (dt <= 0 || dt > 2000) return 50;
-        return Math.max(16, Math.min(dt, 250));
+    // ----- flying -----
+    // With the C_PLAYER_FLYING_LOCATION tick on (and speedhack on), each
+    // flying packet goes out as type 7 and its position may move no faster
+    // than the learned cruise speed during a boost (type 4), or FLY_CATCHUP x
+    // cruise otherwise. The client keeps flying at its real speed, so the
+    // reported position can fall behind it: that distance is the "gap".
+    // Normal flight closes the gap at the catch-up allowance, and a landing
+    // that still has one walks the reported position in over real time
+    // before the ground packet is let through.
+    const FLY_DEFAULT_CRUISE = 400;   // u/s, until a cruise speed is learned
+    const FLY_CATCHUP = 1.25;         // non-boost limit, as a multiple of cruise
+    const FLY_MIN_DT = 16;
+    const FLY_MAX_DT = 3000;
+    const LAND_GAP_MIN = 30;          // units; a smaller gap is just sent
+    const LAND_STEP_MS = 50;
+    const LAND_MAX_MS = 3000;         // after this the ground packet goes out anyway
+
+    function flyRewriteActive() {
+        return flyLocTicked() && !!cfg.enabled && !(cfg.autoDisableInCombat && inCombat);
     }
 
-    function rememberSentFly(event) {
-        if (event && event.loc) lastSentFlyLoc = copyVec(event.loc);
-        if (event && event.time != null) lastSentFlyTime = Number(event.time);
+    function flyCruise() {
+        return cruiseFlySpeed > 80 ? cruiseFlySpeed : FLY_DEFAULT_CRUISE;
     }
 
-    function learnCruiseFromMove(loc, time) {
-        if (!loc || !lastSentFlyLoc) return;
-        const dt = flyStepMs(time);
-        const spd = dist3(lastSentFlyLoc, loc) / (dt / 1000);
+    // Milliseconds between two client-uptime stamps (null if unusable).
+    function flyDt(fromTime, toTime) {
+        const dt = Number(toTime) - Number(fromTime);
+        if (!Number.isFinite(dt) || dt <= 0) return null;
+        return Math.max(FLY_MIN_DT, Math.min(dt, FLY_MAX_DT));
+    }
+
+    function flyGap() {
+        return (flyReal && flySent) ? dist3(flyReal.loc, flySent.loc) : 0;
+    }
+
+    // Cruise speed from the client's own movement, never from the shortened
+    // positions we reported. Boost packets do not count.
+    function learnCruise(loc, time, type) {
+        if (type === 4 || !flyReal || !loc) return;
+        const dt = flyDt(flyReal.time, time);
+        if (!dt) return;
+        const spd = dist3(flyReal.loc, loc) / (dt / 1000);
         if (spd > 80 && spd < 2000) {
             cruiseFlySpeed = cruiseFlySpeed > 0
                 ? (cruiseFlySpeed * 0.65 + spd * 0.35)
@@ -665,108 +656,137 @@ module.exports = function Speedhack(mod) {
         }
     }
 
-    // Shorten loc/dest so the server never sees a faster step than cruise.
-    // force: cap at cruise (mount / boost). Otherwise allow a 1.25x burst.
-    function capPacketIfTooFast(packet, force) {
-        if (!packet || !packet.loc || !lastSentFlyLoc) return false;
-        const dt = flyStepMs(packet.time);
-        const cap = cruiseFlySpeed > 80 ? cruiseFlySpeed : 400;
-        const maxDist = cap * (dt / 1000);
-        const step = dist3(lastSentFlyLoc, packet.loc);
-        const over = force ? step > maxDist : step > maxDist * 1.25;
-        if (!over || step <= maxDist) return false;
-        const origDest = packet.dest ? copyVec(packet.dest) : copyVec(packet.loc);
-        const newLoc = moveToward(lastSentFlyLoc, packet.loc, maxDist);
-        const dir = destDir(packet.loc, origDest, destDir(lastSentFlyLoc, packet.loc, { x: 1, y: 0, z: 0 }));
-        packet.loc = newLoc;
-        packet.dest = vec3(
-            newLoc.x + dir.x * maxDist,
-            newLoc.y + dir.y * maxDist,
-            newLoc.z + dir.z * maxDist
-        );
-        return true;
+    function resetFlyTracking() {
+        cancelLanding();
+        flyReal = null;
+        flySent = null;
+        diag.flyGap = 0;
     }
 
-    function rememberGroundZ(loc) {
-        if (!loc) return;
-        const z = Number(loc.z);
-        if (Number.isFinite(z)) lastGroundZ = z;
+    function sendFlyingLocation(pkt) {
+        injectingFly = true;
+        try {
+            try {
+                mod.send('C_PLAYER_FLYING_LOCATION', '*', pkt);
+            } catch (_) {
+                mod.send('C_PLAYER_FLYING_LOCATION', 4, pkt);
+            }
+            return true;
+        } catch (e) {
+            log(`fly catch-up send failed: ${e.message}`);
+            return false;
+        } finally {
+            injectingFly = false;
+        }
     }
 
-    function isAirborneLoc(event) {
-        if (lastGroundZ == null || !event) return false;
-        const locZ = event.loc ? Number(event.loc.z) : NaN;
-        const destZ = event.dest ? Number(event.dest.z) : NaN;
-        const slack = 15;
-        return (Number.isFinite(locZ) && locZ > lastGroundZ + slack)
-            || (Number.isFinite(destZ) && destZ > lastGroundZ + slack);
+    // ----- landing catch-up -----
+    // Client clock (ms uptime) now, estimated from the newest held packet.
+    function clientClock(l) {
+        return Math.round(l.heldTime + (Date.now() - l.heldAt));
     }
 
-    function flattenJumpToGround(event) {
-        if (!event) return false;
-        let changed = false;
-        if (event.jumpDistance) {
-            event.jumpDistance = 0;
-            changed = true;
+    function holdGroundPacket(event) {
+        landing.held = Object.assign({}, event, {
+            loc: copyVec(event.loc),
+            dest: copyVec(event.dest),
+        });
+        landing.heldTime = Number(event.time) || 0;
+        landing.heldAt = Date.now();
+    }
+
+    function startLanding(event) {
+        landing = { started: Date.now(), timer: null };
+        holdGroundPacket(event);
+        landing.timer = mod.setTimeout(landingStep, LAND_STEP_MS);
+    }
+
+    // One step: move the reported flying position toward the held ground
+    // position at the catch-up speed. Done (or out of time) → send it.
+    function landingStep() {
+        const l = landing;
+        if (!l) return;
+        l.timer = null;
+        const target = l.held.loc;
+        const maxDist = flyCruise() * FLY_CATCHUP * LAND_STEP_MS / 1000;
+        if (!flySent || dist3(flySent.loc, target) <= maxDist || Date.now() - l.started >= LAND_MAX_MS) {
+            finishLanding();
+            return;
         }
-        if (lastGroundZ == null) return changed;
-        if (event.loc && Number(event.loc.z) !== lastGroundZ) {
-            event.loc = vec3(event.loc.x, event.loc.y, lastGroundZ);
-            changed = true;
+        const loc = moveToward(flySent.loc, target, maxDist);
+        const dir = destDir(loc, target, { x: 1, y: 0, z: 0 });
+        const time = clientClock(l);
+        if (!sendFlyingLocation({ type: 7, loc, dest: copyVec(target), time, control: dir, direction: dir })) {
+            finishLanding();
+            return;
         }
-        if (event.dest && Number(event.dest.z) !== lastGroundZ) {
-            event.dest = vec3(event.dest.x, event.dest.y, lastGroundZ);
-            changed = true;
+        flySent = { loc, time };
+        diag.flyGap = Math.round(dist3(loc, target));
+        l.timer = mod.setTimeout(landingStep, LAND_STEP_MS);
+    }
+
+    // Send the newest held ground packet and end the catch-up.
+    function finishLanding() {
+        const l = landing;
+        if (!l) return;
+        landing = null;
+        if (l.timer) {
+            try { mod.clearTimeout(l.timer); } catch (_) {}
         }
-        return changed;
+        const pkt = Object.assign({}, l.held, { time: clientClock(l) });
+        try {
+            mod.send('C_PLAYER_LOCATION', 5, pkt);
+        } catch (e) {
+            log(`landing send failed: ${e.message}`);
+        }
+        flyReal = null;
+        flySent = null;
+        diag.flyGap = 0;
+    }
+
+    // Drop the catch-up without sending (took off again, teleport, relog).
+    function cancelLanding() {
+        const l = landing;
+        if (!l) return;
+        landing = null;
+        if (l.timer) {
+            try { mod.clearTimeout(l.timer); } catch (_) {}
+        }
+    }
+
+    // A skill carries its own position: let the held ground packet go first
+    // so the server is not told about a skill far from where it thinks we are.
+    for (const name of [
+        'C_START_SKILL', 'C_START_TARGETED_SKILL', 'C_START_COMBO_INSTANT_SKILL',
+        'C_START_INSTANCE_SKILL', 'C_START_INSTANCE_SKILL_EX', 'C_PRESS_SKILL',
+        'C_NOTIFY_LOCATION_IN_ACTION', 'C_NOTIFY_LOCATION_IN_DASH',
+    ]) {
+        try {
+            mod.hook(name, '*', { order: -100, filter: { fake: false } }, () => {
+                if (landing) finishLanding();
+            });
+        } catch (_) { /* not in this patch */ }
     }
 
     function isRewritableGroundLocType(t) {
-        return t === 0 || t === 1 || t === 8;
+        return t === 0 || t === 1;   // run, walk (swimming keeps its real type)
     }
 
     // Run/walk → type 2 while the location tick is on. Jump follows that tick.
+    // Only while speedhack is actually boosting walk or run speed.
+    function groundBoostActive() {
+        return multiplierForField('runSpeed') > 1 || multiplierForField('walkSpeed') > 1;
+    }
     mod.hook('C_PLAYER_LOCATION', 5, { order: -10, filter: { fake: false } }, (event) => {
-        const incoming = Number(event.type);
-        const jumpMode = currentJumpLocType();
-        const hideJump = jumpMode === -2;
-        const jumpLike = incoming === 5
-            || (hideJump && (Number(event.jumpDistance) > 0 || isAirborneLoc(event)));
-        if (jumpLike) {
-            if (currentGroundLocType() < 0) return;
-            if (jumpMode === -1) return;
-            lastClientLocType = incoming;
-            lastLocMounted = isMountedNow();
-            let changed = false;
-            if (hideJump) {
-                const floorType = currentGroundLocType() >= 0 ? currentGroundLocType() : 2;
-                if (incoming !== floorType) {
-                    event.type = floorType;
-                    changed = true;
-                }
-                if (flattenJumpToGround(event)) changed = true;
-                lastRewrittenLocType = floorType;
-            } else {
-                if (incoming !== jumpMode) {
-                    event.type = jumpMode;
-                    changed = true;
-                }
-                lastRewrittenLocType = jumpMode;
-            }
-            return changed ? true : undefined;
-        }
         const want = currentGroundLocType();
-        if (want < 0) return;
-        if (!isRewritableGroundLocType(incoming)) return;
-        rememberGroundZ(event.loc);
+        if (want < 0 || !groundBoostActive()) return;
+        const incoming = Number(event.type);
+        if (incoming !== 5 && !isRewritableGroundLocType(incoming)) return;
         lastClientLocType = incoming;
         lastLocMounted = isMountedNow();
-        if (incoming === want) {
-            lastRewrittenLocType = want;
-            return;
-        }
-        event.type = want;
         lastRewrittenLocType = want;
+        if (incoming === want) return;
+        event.type = want;
         return true;
     });
 
@@ -779,25 +799,48 @@ module.exports = function Speedhack(mod) {
             time: event.time,
         };
     });
-    // Real fly: keep C_PLAYER_LOCATION type 2 on the ground. Do not turn on
-    // Modes 1–4 (those replace type 2). Rewrite C_PLAYER_FLYING_LOCATION to
-    // type 7 (Mode 4 air rule). Cap boost; cap harder on a flying mount.
     function rewriteRealFlyingPacket(event) {
+        if (injectingFly) return;
+        if (landing) cancelLanding();     // took off again: the held ground packet is stale
         flying = true;
-        lastClientFlyType = event.type;
-        if (Number(cfg.flyLocType) === -1) return;
-
         const incoming = Number(event.type);
-        const want = 7;
-        let changed = incoming !== want;
-        event.type = want;
-        lastRewrittenFlyType = want;
+        lastClientFlyType = incoming;
+        const realLoc = copyVec(event.loc);
+        const realTime = Number(event.time);
+        learnCruise(realLoc, realTime, incoming);
 
-        if (incoming !== 4) learnCruiseFromMove(event.loc, event.time);
-        const forceCap = incoming === 4 || isMountedNow();
-        if (capPacketIfTooFast(event, forceCap)) changed = true;
+        const active = flyRewriteActive();
+        const gapOpen = flyGap() > 1;
+        let changed = false;
+        if (active && incoming !== 7) {
+            event.type = 7;
+            changed = true;
+        }
+        lastRewrittenFlyType = Number(event.type);
 
-        rememberSentFly(event);
+        // Limit the reported step while the rewrite is on, and keep closing
+        // an old gap after it was turned off instead of jumping at once.
+        if (realLoc && flySent && (active || gapOpen)) {
+            const dt = flyDt(flySent.time, realTime) || 50;
+            const boost = active && incoming === 4;
+            const maxDist = flyCruise() * (boost ? 1 : FLY_CATCHUP) * dt / 1000;
+            if (dist3(flySent.loc, realLoc) > maxDist) {
+                const newLoc = moveToward(flySent.loc, realLoc, maxDist);
+                const dir = destDir(realLoc, event.dest, destDir(flySent.loc, realLoc, { x: 1, y: 0, z: 0 }));
+                event.loc = newLoc;
+                event.dest = vec3(
+                    newLoc.x + dir.x * maxDist,
+                    newLoc.y + dir.y * maxDist,
+                    newLoc.z + dir.z * maxDist
+                );
+                changed = true;
+            }
+        }
+
+        if (realLoc) flyReal = { loc: realLoc, time: realTime };
+        flySent = { loc: copyVec(event.loc), time: realTime };
+        diag.flyGap = Math.round(flyGap());
+        diag.cruiseFlySpeed = Math.round(cruiseFlySpeed);
         return changed ? true : undefined;
     }
     try {
@@ -807,23 +850,39 @@ module.exports = function Speedhack(mod) {
             mod.hook('C_PLAYER_FLYING_LOCATION', 4, { order: -10, filter: { fake: null } }, rewriteRealFlyingPacket);
         } catch (__) {}
     }
-    // Fly Forever injects a fake STAT with default walk/run/mount. After you
-    // land, rebuild locomotion the same way toggle/remount does so 2.0x
-    // returns without dismounting.
-    mod.hook('C_PLAYER_LOCATION', 5, { order: 10, filter: { fake: false } }, () => {
+    // First ground packet after flying = landing.
+    //  - If the reported flying position is behind, hold ground packets and
+    //    walk it in (landingStep) instead of one big jump.
+    //  - Fly Forever injects a fake STAT with default walk/run/mount, so
+    //    rebuild locomotion the way toggle/remount does and the boost
+    //    returns without dismounting.
+    mod.hook('C_PLAYER_LOCATION', 5, { order: 10, filter: { fake: false } }, (event) => {
+        if (landing) {
+            holdGroundPacket(event);    // the newest ground packet wins
+            return false;
+        }
         if (!flying) return;
         flying = false;
-        lastSentFlyLoc = null;
-        lastSentFlyTime = null;
-        if (!cfg.enabled) return;
-        restoreSpeedAfterLand();
-        if (landSpeedRestoreTimer) {
-            try { mod.clearTimeout(landSpeedRestoreTimer); } catch (_) {}
+        let hold = false;
+        if (flySent && event.loc && dist3(flySent.loc, event.loc) > LAND_GAP_MIN) {
+            startLanding(event);
+            hold = true;
+        } else {
+            flyReal = null;
+            flySent = null;
+            diag.flyGap = 0;
         }
-        landSpeedRestoreTimer = mod.setTimeout(() => {
-            landSpeedRestoreTimer = null;
+        if (cfg.enabled) {
             restoreSpeedAfterLand();
-        }, 50);
+            if (landSpeedRestoreTimer) {
+                try { mod.clearTimeout(landSpeedRestoreTimer); } catch (_) {}
+            }
+            landSpeedRestoreTimer = mod.setTimeout(() => {
+                landSpeedRestoreTimer = null;
+                restoreSpeedAfterLand();
+            }, 50);
+        }
+        return hold ? false : undefined;
     });
 
     // ----- the actual speed hooks -----
@@ -1000,10 +1059,8 @@ module.exports = function Speedhack(mod) {
             },
             inCombat,
             mounted,
-            flyLocInject: !!cfg.flyLocInject,
             flyLocType: cfg.flyLocType,
             groundLocType: currentGroundLocType(),
-            jumpLocType: currentJumpLocType(),
             lastClientFlyType,
             lastRewrittenFlyType,
             lastClientLocType,
@@ -1492,8 +1549,9 @@ module.exports = function Speedhack(mod) {
             const fm = cfg.fieldMultipliers || {};
             const fmt = (v) => (v === null || v === undefined) ? '(master)' : v;
             const srv = currentServer();
-            log(`enabled=${cfg.enabled} multiplier=${cfg.multiplier} combat=${cfg.autoDisableInCombat} ind=${cfg.showIndicator} item=${cfg.triggerItemId} hotkey=${cfg.hotkey || '(none)'} mode=${cfg.hotkeyMode} flymode=${currentFlyMode()} flytype=${cfg.flyLocType} loctype=${currentGroundLocType()} jumptype=${jumpLocTypeLabel(currentJumpLocType())} mounted=${isMountedNow()}`);
+            log(`enabled=${cfg.enabled} multiplier=${cfg.multiplier} combat=${cfg.autoDisableInCombat} ind=${cfg.showIndicator} item=${cfg.triggerItemId} hotkey=${cfg.hotkey || '(none)'} mode=${cfg.hotkeyMode} loctype=${currentGroundLocType()} flytype=${cfg.flyLocType} mounted=${isMountedNow()}`);
             log(`movement: walk=${fmt(fm.walkSpeed)} run=${fmt(fm.runSpeed)}`);
+            log(`fly: rewrite=${flyRewriteActive() ? 'on' : 'off'} cruise=${Math.round(flyCruise())} gap=${Math.round(flyGap())}${landing ? ' (landing catch-up)' : ''}`);
             log(`server=${srv.label || srv.name || '?'} id=${srv.id != null ? srv.id : '?'} host=${srv.host || '?'} kind=${srv.kind}`);
             if (diag.lastReplayErr) log(`last replay error: ${diag.lastReplayErr}`);
             return;
@@ -2009,13 +2067,7 @@ module.exports = function Speedhack(mod) {
             uiWindow.webContents.send('spd-state', {
                 enabled: cfg.enabled,
                 multiplier: cfg.multiplier,
-                flyLocInject: !!cfg.flyLocInject,
-                flyLocFoot8: !!cfg.flyLocFoot8,
-                flyLocFoot3: !!cfg.flyLocFoot3,
-                flyLocFoot7: !!cfg.flyLocFoot7,
-                flyLocMode: currentFlyMode(),
                 groundLocType: currentGroundLocType(),
-                jumpLocType: currentJumpLocType(),
                 flyLocType: Number(cfg.flyLocType) === -1 ? -1 : 7,
                 server: guiServerInfo(),
             });
@@ -2050,6 +2102,8 @@ module.exports = function Speedhack(mod) {
         landSpeedRestoreTimer = null;
         indicatorTimer = null;
         cacheSaveTimer = null;
+        // A landing catch-up still holding the ground packet: send it now.
+        try { finishLanding(); } catch (_) {}
         saveRuntimeCache();
         try { if (indicatorShownId) sendIndicator(false, indicatorShownId); } catch (_) {}
         indicatorShownId = 0;

@@ -35,49 +35,25 @@ module.exports = function migrate(fromVersion, _toVersion, oldSettings) {
             dash:   6.0,
             yeet:   10.0,
         },
-        // Opt-in only: rewrite ground loc as flying loc (GUI tick / spd flytest).
-        flyLocInject: false,
-        flyLocFoot8: false,
-        flyLocFoot3: false,
-        flyLocFoot7: false,
-        flyLocMode: 0,
+        // Packet ticks: 2 / 7 = rewrite, -1 = original client type.
         flyLocType: -1,
         groundLocType: 2,
-        jumpLocType: 2,
     };
     const merged = Object.assign({}, defaults, prior);
-    // v6 defaulted the fly-loc experiment on. Restore normal movement unless
-    // the user ticks it again after this version.
-    if (from < 7) {
-        merged.flyLocInject = false;
-        merged.flyLocType = 7;
-    }
-    if (from < 8) {
-        merged.flyLocMode = 0;
-        merged.flyLocInject = false;
-        merged.flyLocFoot8 = false;
-        merged.flyLocFoot3 = false;
-    }
-    if (from < 9) {
-        merged.groundLocType = 2;
-    }
-    if (from < 10) {
-        merged.jumpLocType = -2;
-    }
     if (from < 11) {
         merged.groundLocType = 2;
-        merged.jumpLocType = 2;
-        merged.flyLocMode = 0;
-        merged.flyLocInject = false;
-        merged.flyLocFoot8 = false;
-        merged.flyLocFoot3 = false;
-        merged.flyLocFoot7 = false;
-        merged.flyLocType = 7;
     }
     if (from < 12) {
         merged.multiplier = 1;
         merged.flyLocType = -1;
     }
+    // Old fly-inject modes and jump types (gone since 2.68).
+    delete merged.flyLocInject;
+    delete merged.flyLocFoot8;
+    delete merged.flyLocFoot3;
+    delete merged.flyLocFoot7;
+    delete merged.flyLocMode;
+    delete merged.jumpLocType;
     delete merged.rampMs;
     delete merged.safeScoreLimit;
     delete merged.safeCooldownMs;

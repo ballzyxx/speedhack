@@ -1,5 +1,21 @@
 # Speedhack — Changelog
 
+## 2.68 (2026-12-02)
+
+### Fixed
+- `C_PLAYER_LOCATION` and `C_PLAYER_FLYING_LOCATION` rewrites only run while speedhack is on. The ground rewrite also needs walk or run above 1.0x. Before, a ticked box rewrote every packet even when the mod was off or suspended in combat.
+- Flying no longer ends in one big jump at landing. The mod tracks your real position apart from the one it reports. Normal flight closes the gap at 1.25x cruise. A landing with a gap left holds ground packets for up to 3s while catch-up flying steps go out every 50ms, then sends the newest one. A skill sends the held packet first. Taking off again, a teleport, or a relog cancels it.
+- Learned cruise speed no longer creeps up after a boost. It is measured from your real positions, not the shortened ones.
+- Slow flying packets are no longer cut down. The step allowance uses the real time between packets (16ms–3s) instead of a 250ms limit.
+- Only boost (type 4) gets the hard cruise cap. Other flying packets may report up to 1.25x cruise, as the comment always said.
+- Swimming (type 8) keeps its real type instead of being sent as falling.
+
+### Added
+- `/8 spd s` prints a `fly:` line with the rewrite state, learned cruise speed, and current gap.
+
+### Removed
+- Hide-jump code, fly modes 1–4, `jumpLocType`, and the old step-cap helpers. Their settings are removed from `config.json` on load.
+
 ## 2.67 (2026-12-02)
 
 ### Fixed
