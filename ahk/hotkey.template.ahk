@@ -7,7 +7,10 @@ Persistent
 
 stdout := FileOpen("*", "w `n")
 
+; Only while the TERA window is in front, so typing the key in other programs does nothing.
+#HotIf WinActive("ahk_exe TERA.exe")
 {{BINDINGS}}
+#HotIf
 
 SetTimer CheckParent, 1000
 CheckParent() {

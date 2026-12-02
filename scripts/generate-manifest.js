@@ -16,7 +16,6 @@ const FILES = [
     'index.js',
     'module.json',
     'settings_migrator.js',
-    'settings_structure.js',
     'ui/index.html',
 ];
 

@@ -2,6 +2,15 @@
 
 > Renamed from Speedhack to Speedster on 2026-12-02. GitHub: ballzyxx/speedster. Chat command: `/8 spd` (alias `/8 speedster`).
 
+## 2.72 (2026-12-02)
+
+### Fixed
+- The AHK hotkey only works while the TERA window is in front. Before, the default `-` toggled speed while typing in any program.
+- Unloading the mod (closing or reloading Toolbox) no longer sends 1.0x speed packets when speedster is off.
+
+### Removed
+- `settings_structure.js`. Toolbox never read it.
+
 ## 2.71 (2026-12-02)
 
 ### Changed

@@ -14,7 +14,7 @@
  * Features:
  *   - Single global multiplier (1.0 .. 10.0)
  *   - Per-field speed overrides (walk/run)
- *   - AHK hotkey (toggle / hold)
+ *   - AHK hotkey (toggle / hold), only while the TERA window is in front
  *   - Item-use trigger
  *   - Auto-disable in combat (opt-in)
  *   - Self-only buff icon indicator
@@ -1946,7 +1946,11 @@ module.exports = function Speedster(mod) {
         saveRuntimeCache();
         try { if (indicatorShownId) sendIndicator(false, indicatorShownId); } catch (_) {}
         indicatorShownId = 0;
-        try { replayCachedMoveAt(1.0); } catch (_) {}
+        // Put the client back to 1.0x only if speedster was on. When it is
+        // off nothing is boosted, so there is nothing to send.
+        if (cfg.enabled) {
+            try { replayCachedMoveAt(1.0); } catch (_) {}
+        }
         // The 1.0x replay may have queued a retry; nothing may run after unload.
         if (replayRetryTimer) {
             try { mod.clearTimeout(replayRetryTimer); } catch (_) {}
