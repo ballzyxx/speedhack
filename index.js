@@ -1,7 +1,7 @@
 'use strict';
 
 /*
- * speedhack
+ * speedster
  * --------------------------------------------------------------------------
  * Server-believed move-speed multiplier for private-server testing.
  *
@@ -52,7 +52,7 @@ const MAX_MULTIPLIER = 10.0;
 const MIN_MULTIPLIER = 1.0;
 const INT16_MAX = 32767;
 
-module.exports = function Speedhack(mod) {
+module.exports = function Speedster(mod) {
     const cfg = mod.settings;
 
     // ----- runtime state -----
@@ -261,7 +261,7 @@ module.exports = function Speedhack(mod) {
         const fly = flyLocTicked()
             ? 'C_PLAYER_FLYING_LOCATION every type → type 7 (descend), step cap on'
             : 'C_PLAYER_FLYING_LOCATION original';
-        return `${ground} (only while speedhack is on). ${fly}.`;
+        return `${ground} (only while speedster is on). ${fly}.`;
     }
     lockPacketTypes();
 
@@ -654,7 +654,7 @@ module.exports = function Speedhack(mod) {
     }
 
     // Run/walk → type 2 while the location tick is on. Jump follows that tick.
-    // Only while speedhack is actually boosting walk or run speed.
+    // Only while speedster is actually boosting walk or run speed.
     function groundBoostActive() {
         return multiplierForField('runSpeed') > 1 || multiplierForField('walkSpeed') > 1;
     }
@@ -1379,7 +1379,7 @@ module.exports = function Speedhack(mod) {
     // ----- chat commands -----
     // Any command may change settings; keep an open GUI in sync so its next
     // save cannot write the old values back.
-    mod.command.add(['spd', 'speedhack'], (...args) => {
+    mod.command.add(['spd', 'speedster'], (...args) => {
         try { handleCommand(...args); } finally { pushUiConfig(); }
     });
 
@@ -1540,9 +1540,9 @@ module.exports = function Speedhack(mod) {
         }
 
         if (sub === 'rl' || sub === 'reload') {
-            const name = (mod.info && (mod.info.name || mod.info.rawName)) || 'speedhack';
+            const name = (mod.info && (mod.info.name || mod.info.rawName)) || 'speedster';
             if (!mod.manager || typeof mod.manager.reload !== 'function') {
-                return log('reload: use Toolbox Mods → Speedhack → reload');
+                return log('reload: use Toolbox Mods → Speedster → reload');
             }
             log('reloading module — stay in the world...');
             const mgr = mod.manager;
@@ -1689,7 +1689,7 @@ module.exports = function Speedhack(mod) {
             show: false,
             alwaysOnTop: true,
             skipTaskbar: false,
-            title: 'Speedhack',
+            title: 'Speedster',
             backgroundColor: '#1b1d22',
             webPreferences: {
                 nodeIntegration: true,
@@ -1957,6 +1957,6 @@ module.exports = function Speedhack(mod) {
         unregisterUiHotkey();
         closeUi();
         if (persistTimer) persistSettings();
-        mod.command.remove(['spd', 'speedhack']);
+        mod.command.remove(['spd', 'speedster']);
     };
 };

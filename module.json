@@ -1,15 +1,15 @@
 {
     "disableAutoUpdate": false,
-    "name": "speedhack",
+    "name": "speedster",
     "version": "2.71",
     "author": "ballzyxx",
     "description": "Move-speed multiplier with C_PLAYER_LOCATION type 2 and flying type 7",
     "servers": [
-        "https://raw.githubusercontent.com/ballzyxx/speedhack/main/"
+        "https://raw.githubusercontent.com/ballzyxx/speedster/main/"
     ],
     "options": {
-        "cliName": "Speedhack",
-        "guiName": "Speedhack",
+        "cliName": "Speedster",
+        "guiName": "Speedster",
         "reloadable": true,
         "settingsVersion": 12,
         "settingsFile": "config.json",

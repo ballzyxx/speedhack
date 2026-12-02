@@ -1,4 +1,6 @@
-# Speedhack — Changelog
+# Speedster — Changelog
+
+> Renamed from Speedhack to Speedster on 2026-12-02. GitHub: ballzyxx/speedster. Chat command: `/8 spd` (alias `/8 speedster`).
 
 ## 2.71 (2026-12-02)
 
@@ -14,7 +16,7 @@
 - With the `C_PLAYER_FLYING_LOCATION` tick on, only hover (0), forward (2), backward (3), and boost (4) are sent as type 7. Take off (5), ascend (6), descend (7), land (8), and type 1 keep their real type. The step cap is unchanged.
 
 ### Fixed
-- The GUI and `/8 spd s` describe the ticks correctly: the ground tick applies only while speedhack is on, the flying tick whenever it is ticked.
+- The GUI and `/8 spd s` describe the ticks correctly: the ground tick applies only while speedster is on, the flying tick whenever it is ticked.
 
 ## 2.69 (2026-12-02)
 
@@ -25,7 +27,7 @@
 ## 2.68 (2026-12-02)
 
 ### Fixed
-- `C_PLAYER_LOCATION` and `C_PLAYER_FLYING_LOCATION` rewrites only run while speedhack is on. The ground rewrite also needs walk or run above 1.0x. Before, a ticked box rewrote every packet even when the mod was off or suspended in combat.
+- `C_PLAYER_LOCATION` and `C_PLAYER_FLYING_LOCATION` rewrites only run while speedster is on. The ground rewrite also needs walk or run above 1.0x. Before, a ticked box rewrote every packet even when the mod was off or suspended in combat.
 - Flying no longer ends in one big jump at landing. The mod tracks your real position apart from the one it reports. Normal flight closes the gap at 1.25x cruise. A landing with a gap left holds ground packets for up to 3s while catch-up flying steps go out every 50ms, then sends the newest one. A skill sends the held packet first. Taking off again, a teleport, or a relog cancels it.
 - Learned cruise speed no longer creeps up after a boost. It is measured from your real positions, not the shortened ones.
 - Slow flying packets are no longer cut down. The step allowance uses the real time between packets (16ms–3s) instead of a 250ms limit.
@@ -67,7 +69,7 @@
 
 ### Changed
 - Per-type overrides are walk and run only. This client has no mount or swim speed field, so those rows are gone. Run speed is also the ground mount speed.
-- Chat no longer prints the repeating loc, jump, and fly type lines. Turning speedhack on or off still says ON or OFF.
+- Chat no longer prints the repeating loc, jump, and fly type lines. Turning speedster on or off still says ON or OFF.
 
 ## 2.64 (2026-11-24)
 
@@ -82,7 +84,7 @@
 ## 2.63 (2026-09-14)
 
 ### Changed
-- Module identity is `speedhack`. Chat command is `/8 spd` (alias `speedhack`). GUI hotkey is Ctrl+Shift+S.
+- Module identity is `speedster`. Chat command is `/8 spd` (alias `speedster`). GUI hotkey is Ctrl+Shift+S.
 - Ground loc test is type **2** (fall) only. At 3.0x, types **0, 1, 3, 4, 5, 6, 7, 8** all kick. Fly modes still reset on login.
 - Run/walk stay type **2**. Jump is separate: **hide** (floor as type 2), real type 5, or its own type (`/8 spd jumptype`).
 - Real mount-fly keeps type 2 on the ground. `C_PLAYER_FLYING_LOCATION` is rewritten to flying type **7** (Mode 4 air rule) without turning Modes 1–4 on.
@@ -249,19 +251,19 @@
 ## 2.40 (2026-08-24)
 
 ### Fixed
-- Gather 10x was only the progress bar. The character stayed in the gather animation until the server timer. Speedhack now also speeds the gather action and sends pick-end at the fast time so the node actually finishes.
+- Gather 10x was only the progress bar. The character stayed in the gather animation until the server timer. Speedster now also speeds the gather action and sends pick-end at the fast time so the node actually finishes.
 
 ---
 ## 2.39 (2026-08-24)
 
 ### Added
-- Gathering uses the speedhack multiplier (2.0x = half node time). Override with `/8 spd gather <n|off>` or the Gather speed toggle in the GUI. Same on Agaia and Asura. Speedhack off = normal gather time.
+- Gathering uses the speedster multiplier (2.0x = half node time). Override with `/8 spd gather <n|off>` or the Gather speed toggle in the GUI. Same on Agaia and Asura. Speedster off = normal gather time.
 
 ---
 ## 2.38 (2026-08-24)
 
 ### Fixed
-- Landing from Fly Forever while still mounted now puts speedhack 2.0x back on. You do not need to dismount. Fly speed in the air is unchanged. Agaia and Asura both get this.
+- Landing from Fly Forever while still mounted now puts speedster 2.0x back on. You do not need to dismount. Fly speed in the air is unchanged. Agaia and Asura both get this.
 
 ---
 ## 2.37 (2026-08-24)
@@ -512,6 +514,6 @@ Renumbered to 2.0.
 - GUI (Ctrl+Shift+S / `spd ui`)
 - Optional AHK v2 hotkey (toggle or hold); keyboard `-` also binds numpad minus if you choose that key
 - Per-field walk / run / mount / swim overrides
-- Instant reload: restores last speed after `toolbox reload speedhack`
+- Instant reload: restores last speed after `toolbox reload speedster`
 - Starts **off** when you join a character; turn on with your hotkey or `spd`
 - Disconnect report written to `last-disconnect.json` (local only)
