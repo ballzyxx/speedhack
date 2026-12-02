@@ -1,5 +1,11 @@
 # Speedhack — Changelog
 
+## 2.69 (2026-12-02)
+
+### Changed
+- `C_PLAYER_FLYING_LOCATION` handling is back to 2.67 exactly: the same type 7 rewrite, cruise step cap, and landing as before. The 2.68 flying changes are removed, including the landing catch-up and the `fly:` line in `/8 spd s`.
+- The 2.68 ground packet changes and settings cleanup stay.
+
 ## 2.68 (2026-12-02)
 
 ### Fixed
