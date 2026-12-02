@@ -327,11 +327,11 @@
 <div class="section-title">Packets</div>
 <div class="card">
     <div class="row">
-        <div class="label">C_PLAYER_LOCATION<small>Type 2 — fall. Ticked rewrites run, walk, and jump to type 2. Unticked sends the original type, including jump.</small></div>
+        <div class="label">C_PLAYER_LOCATION<small>Type 2 — fall. Ticked rewrites run, walk, and jump to type 2 while speedhack is on. Unticked sends the original type, including jump.</small></div>
         <div id="t_groundLocType" class="toggle on"></div>
     </div>
     <div class="row">
-        <div class="label">C_PLAYER_FLYING_LOCATION<small>Type 7 — descend. Ticked rewrites real fly to type 7. Unticked sends the original type.</small></div>
+        <div class="label">C_PLAYER_FLYING_LOCATION<small>Type 7 — descend. Ticked sends hover, forward, backward, and boost as type 7; take off, ascend, descend, and land keep their real type. Unticked sends the original type.</small></div>
         <div id="t_flyLocType" class="toggle"></div>
     </div>
 </div>

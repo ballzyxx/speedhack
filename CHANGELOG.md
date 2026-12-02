@@ -1,5 +1,13 @@
 # Speedhack — Changelog
 
+## 2.70 (2026-12-02)
+
+### Changed
+- With the `C_PLAYER_FLYING_LOCATION` tick on, only hover (0), forward (2), backward (3), and boost (4) are sent as type 7. Take off (5), ascend (6), descend (7), land (8), and type 1 keep their real type. The step cap is unchanged.
+
+### Fixed
+- The GUI and `/8 spd s` describe the ticks correctly: the ground tick applies only while speedhack is on, the flying tick whenever it is ticked.
+
 ## 2.69 (2026-12-02)
 
 ### Changed

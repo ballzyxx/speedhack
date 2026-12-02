@@ -238,7 +238,7 @@ module.exports = function Speedhack(mod) {
     normalizeLoadedSettings();
     // Two ticks, each either "rewrite" or "original":
     //   cfg.groundLocType  2 = C_PLAYER_LOCATION run/walk/jump → type 2 (fall), -1 = original
-    //   cfg.flyLocType     7 = C_PLAYER_FLYING_LOCATION → type 7 (descend) + step cap, -1 = original
+    //   cfg.flyLocType     7 = C_PLAYER_FLYING_LOCATION hover/forward/backward/boost → type 7 + step cap, -1 = original
     function currentGroundLocType() {
         return Number(cfg.groundLocType) === -1 ? -1 : 2;
     }
@@ -259,9 +259,9 @@ module.exports = function Speedhack(mod) {
             ? 'C_PLAYER_LOCATION original'
             : 'C_PLAYER_LOCATION run/walk/jump → type 2 (fall)';
         const fly = flyLocTicked()
-            ? 'C_PLAYER_FLYING_LOCATION → type 7 (descend), step cap on'
+            ? 'C_PLAYER_FLYING_LOCATION hover/forward/backward/boost → type 7 (descend), others real, step cap on'
             : 'C_PLAYER_FLYING_LOCATION original';
-        return `${ground}. ${fly}. Both apply only while speedhack is on.`;
+        return `${ground} (only while speedhack is on). ${fly}.`;
     }
     lockPacketTypes();
 
@@ -680,16 +680,21 @@ module.exports = function Speedhack(mod) {
             time: event.time,
         };
     });
-    // Real fly: keep C_PLAYER_LOCATION type 2 on the ground. Do not turn on
-    // Modes 1–4 (those replace type 2). Rewrite C_PLAYER_FLYING_LOCATION to
-    // type 7 (Mode 4 air rule). Cap boost; cap harder on a flying mount.
+    // Flying types sent as type 7 (descend) while the fly tick is on:
+    // 0 hover, 2 forward, 3 backward, 4 boost. Take off (5), ascend (6),
+    // descend (7), land (8) and type 1 keep their real type.
+    const FLY_TYPES_TO_7 = new Set([0, 2, 3, 4]);
+
+    // Real fly: keep C_PLAYER_LOCATION type 2 on the ground. Rewrite
+    // C_PLAYER_FLYING_LOCATION types above to 7. Cap boost; cap harder on a
+    // flying mount.
     function rewriteRealFlyingPacket(event) {
         flying = true;
         lastClientFlyType = event.type;
         if (Number(cfg.flyLocType) === -1) return;
 
         const incoming = Number(event.type);
-        const want = 7;
+        const want = FLY_TYPES_TO_7.has(incoming) ? 7 : incoming;
         let changed = incoming !== want;
         event.type = want;
         lastRewrittenFlyType = want;
