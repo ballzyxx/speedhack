@@ -334,6 +334,10 @@
         <div class="label">C_PLAYER_FLYING_LOCATION<small>Type 4 — boost. Ticked sends every flying packet as type 4. Unticked sends the original type.</small></div>
         <div id="t_flyLocType" class="toggle"></div>
     </div>
+    <div class="row">
+        <div class="label">No fall damage<small>Real falls (C_PLAYER_LOCATION type 2 and 10) are not sent to the server, even with speedster off. Same as proxy-menu / Teleport, so speedster doesn't need them.</small></div>
+        <div id="t_noFallDamage" class="toggle on"></div>
+    </div>
 </div>
 
 <div class="section-title">Indicator</div>
@@ -512,6 +516,7 @@
         $('s_preset').value = detectActivePreset();
         setToggle($('t_groundLocType'), Number(cfg.groundLocType) !== -1);
         setToggle($('t_flyLocType'), Number(cfg.flyLocType) !== -1);
+        setToggle($('t_noFallDamage'), cfg.noFallDamage !== false);
 
         // Per-type overrides
         document.querySelectorAll('input[data-fmkey]').forEach(el => {
@@ -652,6 +657,11 @@
         queueSave('flyLocType', cfg.flyLocType);
         refreshUi();
     });
+    $('t_noFallDamage').addEventListener('click', () => {
+        cfg.noFallDamage = cfg.noFallDamage === false;
+        queueSave('noFallDamage', cfg.noFallDamage);
+        refreshUi();
+    });
 
     $('s_preset').addEventListener('change', (e) => {
         const name = e.target.value;
@@ -725,6 +735,7 @@
             if (state.multiplier !== undefined && !multBusy()) cfg.multiplier = state.multiplier;
             if (state.groundLocType !== undefined && pending.groundLocType === undefined) cfg.groundLocType = state.groundLocType;
             if (state.flyLocType !== undefined && pending.flyLocType === undefined) cfg.flyLocType = state.flyLocType;
+            if (state.noFallDamage !== undefined && pending.noFallDamage === undefined) cfg.noFallDamage = state.noFallDamage;
             if (state.server) serverInfo = state.server;
         }
         refreshUi();

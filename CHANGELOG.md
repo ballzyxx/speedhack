@@ -2,6 +2,23 @@
 
 > Renamed from Speedhack to Speedster on 2026-12-02. GitHub: ballzyxx/speedster. Chat command: `/8 spd` (alias `/8 speedster`).
 
+## 2.78 (2026-12-04)
+
+### Added
+- **No fall damage**, on by default. Real falls from the client (`C_PLAYER_LOCATION` type 2 and type 10) are not sent to the server, whether the boost is on or off.
+  - This is the same thing proxy-menu and Teleport do, so speedster no longer needs either of them.
+  - Fake falls sent by other mods (the drop-HP trick) still go through.
+  - Turn it off with `/8 spd nofall off` (or `/8 spd nofall` to flip it), or with the "No fall damage" switch in the GUI. `/8 spd s` shows `nofall=`.
+- Settings version 13 adds `noFallDamage: true` to existing configs.
+
+## 2.77 (2026-12-04)
+
+### Changed
+- speedster now keeps its own boosted runs from the server. Before, this only happened because the "no fall damage" hooks in proxy-menu and Teleport drop every type-2 packet.
+  - A new hook at order 50 drops exactly the packet speedster just rewrote to type 2. It's matched by position, so a real stop or a real fall is never dropped.
+  - While proxy-menu or Teleport is installed, they still drop the runs first, as a second layer.
+  - Other mods at order 0 still see your runs before they're dropped.
+
 ## 2.76 (2026-12-04)
 
 ### Fixed

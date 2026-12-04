@@ -38,6 +38,9 @@ module.exports = function migrate(fromVersion, _toVersion, oldSettings) {
         // Packet ticks: 2 (ground) / 4 (flying) = rewrite, -1 = original client type.
         flyLocType: -1,
         groundLocType: 2,
+        // Drop real falls (C_PLAYER_LOCATION type 2 and 10) so there is no fall
+        // damage, the same as proxy-menu / Teleport do.
+        noFallDamage: true,
     };
     const merged = Object.assign({}, defaults, prior);
     if (from < 11) {

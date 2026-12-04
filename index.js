@@ -234,6 +234,7 @@ module.exports = function Speedster(mod) {
         if (cfg.hotkey == null) cfg.hotkey = '-';
         else cfg.hotkey = String(cfg.hotkey);
         if (cfg.hotkeyMode !== 'hold' && cfg.hotkeyMode !== 'toggle') cfg.hotkeyMode = 'toggle';
+        cfg.noFallDamage = cfg.noFallDamage !== false;   // on unless turned off
     }
     normalizeLoadedSettings();
     // Two ticks, each either "rewrite" or "original":
@@ -258,7 +259,7 @@ module.exports = function Speedster(mod) {
     function packetTypeStatus() {
         const ground = currentGroundLocType() < 0
             ? 'C_PLAYER_LOCATION original'
-            : 'C_PLAYER_LOCATION run, walk, jump, blocked jump, swim, fall-after-jump → type 2 (fall), position pulse every 2.5 s';
+            : 'C_PLAYER_LOCATION run, walk, jump, blocked jump, swim, fall-after-jump → type 2 (fall), kept from the server, position pulse every 2.5 s';
         const fly = flyLocTicked()
             ? 'C_PLAYER_FLYING_LOCATION every type → type 4 (boost), step cap on (max 700/s)'
             : 'C_PLAYER_FLYING_LOCATION original';
@@ -678,9 +679,34 @@ module.exports = function Speedster(mod) {
         lastLocMounted = isMountedNow();
         lastRewrittenLocType = want;
         notePulsePos(event);   // for the position pulse below
+        speedsterDrop = event.loc ? { x: event.loc.x, y: event.loc.y, z: event.loc.z } : null;
         if (incoming === want) return;
         event.type = want;
         return true;
+    });
+
+    // No fall damage (setting noFallDamage, on by default; spd nofall on|off):
+    // a real fall (type 2) or fall-after-jump (type 10) from the client is
+    // dropped here, whether speedster's boost is on or off. Same as the hooks in
+    // proxy-menu and Teleport, so speedster needs neither. Fake packets from
+    // other mods (their drop-HP trick) are not touched.
+    //
+    // speedster drops its own rewritten runs, so it doesn't need proxy-menu or
+    // Teleport for that. Their "no fall damage" hooks (order 0) drop every
+    // type 2/10 first while they're installed; then this hook never sees the
+    // packet. Order 50 lets other order-0 mods still read your position. Only
+    // the exact packet rewritten above (type 2, same spot) is dropped, so a real
+    // stop or a real fall is never touched. Matched by position, not time,
+    // because Boss-Helper can change the packet's time at order 0.
+    let speedsterDrop = null;
+    mod.hook('C_PLAYER_LOCATION', 5, { order: 50, filter: { fake: false } }, (event) => {
+        const d = speedsterDrop;
+        speedsterDrop = null;
+        const t = Number(event.type);
+        if (cfg.noFallDamage !== false && (t === 2 || t === 10)) return false;
+        if (!d || t !== 2 || !event.loc) return;
+        if (Math.abs(event.loc.x - d.x) > 0.01 || Math.abs(event.loc.y - d.y) > 0.01 || Math.abs(event.loc.z - d.z) > 0.01) return;
+        return false;
     });
 
     mod.hook('C_PLAYER_LOCATION', 5, { order: Infinity, filter: { fake: false } }, (event) => {
@@ -696,8 +722,8 @@ module.exports = function Speedster(mod) {
         pulsePos = null;
     });
 
-    // Position pulse. The rewritten type-2 runs are dropped by the "no fall
-    // damage" hooks in proxy-menu and Teleport, so the server only learns
+    // Position pulse. The rewritten type-2 runs are dropped (by the hook above,
+    // or by proxy-menu/Teleport first), so the server only learns
     // where you are when you stop. That's why mobs/NPCs only showed up after
     // a stop or skill. While the ground rewrite is active, send your real spot
     // as one stop (type 7) packet, never sooner than PULSE_MS after the last
@@ -1469,7 +1495,7 @@ module.exports = function Speedster(mod) {
             const fm = cfg.fieldMultipliers || {};
             const fmt = (v) => (v === null || v === undefined) ? '(master)' : v;
             const srv = currentServer();
-            log(`enabled=${cfg.enabled} multiplier=${cfg.multiplier} combat=${cfg.autoDisableInCombat} ind=${cfg.showIndicator} item=${cfg.triggerItemId} hotkey=${cfg.hotkey || '(none)'} mode=${cfg.hotkeyMode} loctype=${currentGroundLocType()} flytype=${cfg.flyLocType} mounted=${isMountedNow()}`);
+            log(`enabled=${cfg.enabled} multiplier=${cfg.multiplier} combat=${cfg.autoDisableInCombat} ind=${cfg.showIndicator} item=${cfg.triggerItemId} hotkey=${cfg.hotkey || '(none)'} mode=${cfg.hotkeyMode} loctype=${currentGroundLocType()} flytype=${cfg.flyLocType} nofall=${cfg.noFallDamage !== false} mounted=${isMountedNow()}`);
             log(`movement: walk=${fmt(fm.walkSpeed)} run=${fmt(fm.runSpeed)}`);
             log(`server=${srv.label || srv.name || '?'} id=${srv.id != null ? srv.id : '?'} host=${srv.host || '?'} kind=${srv.kind}`);
             if (diag.lastReplayErr) log(`last replay error: ${diag.lastReplayErr}`);
@@ -1590,6 +1616,18 @@ module.exports = function Speedster(mod) {
             try { if (typeof mod.saveSettings === 'function') mod.saveSettings(); } catch (_) {}
             broadcastUiState();
             return log(packetTypeStatus());
+        }
+        if (sub === 'nofall' || sub === 'nofalldamage') {
+            const arg = (args[1] || '').toLowerCase();
+            if (arg === 'on' || arg === '1' || arg === 'true') cfg.noFallDamage = true;
+            else if (arg === 'off' || arg === '0' || arg === 'false') cfg.noFallDamage = false;
+            else if (!arg) cfg.noFallDamage = cfg.noFallDamage === false;
+            else return log('usage: spd nofall [on|off]');
+            try { if (typeof mod.saveSettings === 'function') mod.saveSettings(); } catch (_) {}
+            broadcastUiState();
+            return log(cfg.noFallDamage
+                ? 'No fall damage ON: real falls (type 2 and 10) are not sent to the server.'
+                : 'No fall damage OFF: real falls go to the server (other mods may still drop them).');
         }
         if (sub === 'flytest' || sub === 'jumptype') {
             lockPacketTypes();
@@ -1888,6 +1926,7 @@ module.exports = function Speedster(mod) {
         switch (k) {
             case 'autoDisableInCombat':
             case 'showIndicator':
+            case 'noFallDamage':
                 return !!v;
             case 'indicatorAbnormalityId': {
                 const n = Math.trunc(Number(v));
@@ -1926,7 +1965,7 @@ module.exports = function Speedster(mod) {
         };
         const keys = [
             'autoDisableInCombat', 'showIndicator', 'indicatorAbnormalityId', 'triggerItemId',
-            'hotkey', 'hotkeyMode', 'ahkPath', 'uiHotkey',
+            'hotkey', 'hotkeyMode', 'ahkPath', 'uiHotkey', 'noFallDamage',
         ];
         for (const k of keys) {
             if (incoming[k] === undefined) continue;
@@ -1988,6 +2027,7 @@ module.exports = function Speedster(mod) {
                 multiplier: cfg.multiplier,
                 groundLocType: currentGroundLocType(),
                 flyLocType: flyLocTicked() ? 4 : -1,
+                noFallDamage: cfg.noFallDamage !== false,
                 server: guiServerInfo(),
             });
         } catch (_) {}
