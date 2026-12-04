@@ -2,6 +2,16 @@
 
 > Renamed from Speedhack to Speedster on 2026-12-02. GitHub: ballzyxx/speedster. Chat command: `/8 spd` (alias `/8 speedster`).
 
+## 2.76 (2026-12-04)
+
+### Fixed
+- Mobs and NPCs now show up while you run boosted with the `C_PLAYER_LOCATION` tick on.
+  - The rewritten type-2 runs are dropped by the "no fall damage" hooks in proxy-menu and Teleport, so the server only learned where you were when you stopped or used a skill.
+  - speedster now sends your real position as one stop packet every 2.5 s while the ground rewrite is active.
+  - Real stops that come sooner than that are held back and sent the same way.
+  - The server's speed check throws away positions that far apart. 1.5, 2 and 2.1 s were tested and got kicked.
+- After a reload, the first position pulse waits 2.5 s.
+
 ## 2.75 (2026-12-04)
 
 ### Changed

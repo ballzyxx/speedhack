@@ -1,7 +1,7 @@
 {
     "disableAutoUpdate": true,
     "name": "speedster",
-    "version": "2.75",
+    "version": "2.76",
     "author": "ballzyxx",
     "description": "Move-speed multiplier with C_PLAYER_LOCATION type 2 and flying type 4",
     "servers": [

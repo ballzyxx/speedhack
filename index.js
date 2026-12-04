@@ -258,7 +258,7 @@ module.exports = function Speedster(mod) {
     function packetTypeStatus() {
         const ground = currentGroundLocType() < 0
             ? 'C_PLAYER_LOCATION original'
-            : 'C_PLAYER_LOCATION run, walk, jump, blocked jump, swim, fall-after-jump → type 2 (fall)';
+            : 'C_PLAYER_LOCATION run, walk, jump, blocked jump, swim, fall-after-jump → type 2 (fall), position pulse every 2.5 s';
         const fly = flyLocTicked()
             ? 'C_PLAYER_FLYING_LOCATION every type → type 4 (boost), step cap on (max 700/s)'
             : 'C_PLAYER_FLYING_LOCATION original';
@@ -677,6 +677,7 @@ module.exports = function Speedster(mod) {
         lastClientLocType = incoming;
         lastLocMounted = isMountedNow();
         lastRewrittenLocType = want;
+        notePulsePos(event);   // for the position pulse below
         if (incoming === want) return;
         event.type = want;
         return true;
@@ -690,7 +691,73 @@ module.exports = function Speedster(mod) {
             inShuttle: event.inShuttle,
             time: event.time,
         };
+        // Reached the server (a dropped packet never gets this far).
+        lastServerPosAt = Date.now();
+        pulsePos = null;
     });
+
+    // Position pulse. The rewritten type-2 runs are dropped by the "no fall
+    // damage" hooks in proxy-menu and Teleport, so the server only learns
+    // where you are when you stop. That's why mobs/NPCs only showed up after
+    // a stop or skill. While the ground rewrite is active, send your real spot
+    // as one stop (type 7) packet, never sooner than PULSE_MS after the last
+    // position the server got. The server's speed checker restarts a 2 s timer
+    // on every position and throws positions away when that timer runs out
+    // with 2 or fewer stored, so positions >= 2.5 s apart are never measured.
+    // Tested: 1.5, 2.0 and 2.1 s all got kicked; 2.5 s did not. Real stops
+    // that come too soon are held back and sent the same way.
+    const PULSE_MS = 2500;
+    // Start as if the server just got a position, so a reload right after a
+    // stop can't send the first pulse too soon.
+    let lastServerPosAt = Date.now();
+    let pulsePos = null;
+    function pulseActive() {
+        return !!cfg.enabled && !flying && currentGroundLocType() >= 0 && groundBoostActive();
+    }
+    function notePulsePos(event) {
+        if (!event || !event.loc) return;
+        pulsePos = {
+            loc: copyVec(event.loc),
+            w: event.w,
+            lookDirection: event.lookDirection,
+            time: Number(event.time) || 0,
+            at: Date.now(),
+        };
+    }
+    mod.hook('C_PLAYER_LOCATION', 5, { order: 100, filter: { fake: false } }, (event) => {
+        if (Number(event.type) !== 7 || !pulseActive()) return;
+        if (Date.now() - lastServerPosAt >= PULSE_MS) return;
+        notePulsePos(event);
+        return false;
+    });
+    function sendPulse() {
+        if (!pulsePos) return;
+        if (!pulseActive()) { pulsePos = null; return; }
+        const now = Date.now();
+        if (now - lastServerPosAt < PULSE_MS) return;
+        const p = pulsePos;
+        pulsePos = null;
+        lastServerPosAt = now;
+        try {
+            mod.send('C_PLAYER_LOCATION', 5, {
+                loc: p.loc,
+                w: p.w,
+                lookDirection: p.lookDirection,
+                dest: p.loc,
+                type: 7,
+                jumpDistance: 0,
+                inShuttle: false,
+                time: p.time + (now - p.at),
+            });
+        } catch (_) {}
+    }
+    // mod.setTimeout timers are cleared by Toolbox when the mod unloads.
+    function pulseLoop() {
+        sendPulse();
+        mod.setTimeout(pulseLoop, 200);
+    }
+    mod.setTimeout(pulseLoop, 200);
+
     // Real fly: keep C_PLAYER_LOCATION type 2 on the ground. While the fly
     // tick is on, every C_PLAYER_FLYING_LOCATION goes out as type 4 (boost),
     // whatever the client sent. Cap boost; cap harder on a flying mount.

@@ -1,9 +1,9 @@
 {
     "files": {
-        "CHANGELOG.md": "21d127debe84658c5e489fbcd679a29550f64f5f2056dadbdd60c3745603c54d",
+        "CHANGELOG.md": "f989298ec0ebd4571f906f9d55f80336d8ae5535b40799fdbadb6c287da1dd73",
         "ahk/hotkey.template.ahk": "d56b2c491b3725f8cf16333f9aa14be8a1b79b8d3b59f59f76b7234dff4b47e9",
-        "index.js": "4eea78100717892b99f3a9459d1078081ed090f36f3b53827f542ff515c2efa7",
-        "module.json": "c6395c2ccf00a065e777cb2ff37584c039bfa849aedd51c4bc4321b0a0b0b480",
+        "index.js": "8384c2cf6a7a17c4aa1f54d7277ee938b61307d0e102c7d661794c086bc798d3",
+        "module.json": "9e6c53c9850cba21dce68805a171db1a3787a154e9bf29dc6289fba43a64edcc",
         "settings_migrator.js": "de8fcd9ede4347418648588c96f4170733afbf16f4857beac9cc1dc19c93e96a",
         "ui/index.html": "8bd720c45c375f0bd67383fa6c2ddb70a51be203c535189ece7b83265a8743f0"
     }
