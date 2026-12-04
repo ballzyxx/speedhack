@@ -2,6 +2,12 @@
 
 > Renamed from Speedhack to Speedster on 2026-12-02. GitHub: ballzyxx/speedster. Chat command: `/8 spd` (alias `/8 speedster`).
 
+## 2.75 (2026-12-04)
+
+### Changed
+- The flying step cap never goes above 700/s. Before, steering, hovering, landing, and taking off again could raise the learned cruise speed past the server's 750/s flying limit and get you kicked. Boost-only flying is unchanged.
+- Auto-update is off. The GitHub repo is private now, so Toolbox can't download from it.
+
 ## 2.74 (2026-12-02)
 
 ### Changed

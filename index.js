@@ -260,7 +260,7 @@ module.exports = function Speedster(mod) {
             ? 'C_PLAYER_LOCATION original'
             : 'C_PLAYER_LOCATION run, walk, jump, blocked jump, swim, fall-after-jump → type 2 (fall)';
         const fly = flyLocTicked()
-            ? 'C_PLAYER_FLYING_LOCATION every type → type 4 (boost), step cap on'
+            ? 'C_PLAYER_FLYING_LOCATION every type → type 4 (boost), step cap on (max 700/s)'
             : 'C_PLAYER_FLYING_LOCATION original';
         return `${ground} (only while speedster is on). ${fly}.`;
     }
@@ -628,15 +628,23 @@ module.exports = function Speedster(mod) {
         }
     }
 
+    // The server kicks once the flying average since login reaches 750/s
+    // (disconnAvgFastFlyingSpeed; every packet here goes out as type 4).
+    // Cruise is learned from non-boost packets (steer, hover, land, take off)
+    // and can climb past that, so the step cap never goes above this.
+    const FLY_SERVER_MAX_SPEED = 700;
+
     // Shorten loc/dest so the server never sees a faster step than cruise.
     // force: cap at cruise (mount / boost). Otherwise allow a 1.25x burst.
+    // Both stop at FLY_SERVER_MAX_SPEED.
     function capPacketIfTooFast(packet, force) {
         if (!packet || !packet.loc || !lastSentFlyLoc) return false;
         const dt = flyStepMs(packet.time);
-        const cap = cruiseFlySpeed > 80 ? cruiseFlySpeed : 400;
+        const cap = Math.min(cruiseFlySpeed > 80 ? cruiseFlySpeed : 400, FLY_SERVER_MAX_SPEED);
         const maxDist = cap * (dt / 1000);
+        const burstDist = Math.min(maxDist * 1.25, FLY_SERVER_MAX_SPEED * (dt / 1000));
         const step = dist3(lastSentFlyLoc, packet.loc);
-        const over = force ? step > maxDist : step > maxDist * 1.25;
+        const over = force ? step > maxDist : step > burstDist;
         if (!over || step <= maxDist) return false;
         const origDest = packet.dest ? copyVec(packet.dest) : copyVec(packet.loc);
         const newLoc = moveToward(lastSentFlyLoc, packet.loc, maxDist);
